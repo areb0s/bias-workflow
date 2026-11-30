@@ -14,9 +14,9 @@ test('normalizeConfig: defaults, overrides, triggers and validation', () => {
   assert.deepEqual(config.triggers, { workflowRunCompleted: true, budget: false });
   assert.deepEqual(config.modelOverrides, { 'a/b': { budgetTokens: 24000 } });
   assert.deepEqual(problems, []);
-  const bad = normalizeConfig({ budgetTokens: -1, keepRecentTokens: 40000, briefMaxTokens: 10000, triggers: { budget: 'yes' }, modelOverrides: [] });
+  const bad = normalizeConfig({ budgetTokens: -1, briefMaxTokens: 10000, triggers: { budget: 'yes' }, modelOverrides: [] });
   assert.ok(bad.problems.some((p) => p.includes('budgetTokens')));
-  assert.ok(bad.problems.some((p) => p.includes('keepRecentTokens is not a bias-workflow setting')));
+  assert.ok(!bad.problems.some((p) => p.includes('keepRecentTokens')));
   assert.ok(bad.problems.some((p) => p.includes('triggers.budget')));
   assert.ok(bad.problems.some((p) => p.includes('modelOverrides must be an object')));
 });

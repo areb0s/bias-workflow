@@ -37,8 +37,6 @@ export function normalizeConfig(raw = {}) {
     if (raw[key] === undefined) continue;
     if (isInt(raw[key]) && raw[key] > 0) out[key] = raw[key]; else problems.push(`${key} must be a positive safe integer`);
   }
-  // What compaction keeps is Pi's decision (settings `compaction.keepRecentTokens`); this module only reads it.
-  if (raw.keepRecentTokens !== undefined) problems.push('keepRecentTokens is not a bias-workflow setting; set compaction.keepRecentTokens in Pi settings');
   if (raw.briefModel !== undefined && raw.briefModel !== null) {
     if (typeof raw.briefModel === 'string' && /^[^/\s]+\/[^\s]+$/.test(raw.briefModel)) out.briefModel = raw.briefModel; else problems.push('briefModel must be "provider/modelId" or null');
   }
