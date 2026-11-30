@@ -119,7 +119,7 @@ PowerShell에서는 `$env:V2_PI_CLI = 'C:\...\dist\bundle\cli.js'`로 설정한�
 
 ## Pi 확장 (미등록)
 
-`extensions/index.ts`가 `pi.extensions`로 선언되어 있다. 역할 둘: (1) compaction을 "다음 작업의 브리프"로 대체(`src/context/`, 절대 예산 기본 48K, 모델별 덮어쓰기, 연속 compaction 금지, 워크플로 완료 시 최우선 트리거; 실패하면 Pi 기본 요약), (2) `/bias-workflow run <config.json> [--output <dir>] [--yes]`로 합의 요약 확인 후 엔진을 분리 실행하고 완료 시 `summary.json`을 세션에 전달. 설정은 `<project>/.pi/bias-workflow.json` → `~/.pi/agent/bias-workflow.json`의 `context` 키(`budgetTokens`, `keepRecentTokens`, `briefMaxTokens`, `minNewTokensBetweenCompactions`, `candidateMaxTokens`, `triggers{workflowRunCompleted,budget}`, `briefModel`, `modelOverrides{"provider/id":{budgetTokens,...}}`). 켜고 끄는 스위치는 패키지 등록 여부 하나다. 단독 확인은 별도 세션에서 `pi -e v2/extensions/index.ts`. 측정 근거는 `../v2/experiments/context-brief/results.md`.
+`extensions/index.ts`가 `pi.extensions`로 선언되어 있다. 역할 둘: (1) compaction을 "다음 작업의 브리프"로 대체(`src/context/`, 절대 예산 기본 48K, 모델별 덮어쓰기, 연속 compaction 금지, 워크플로 완료 시 최우선 트리거; 실패하면 Pi 기본 요약), (2) 사용자는 `/bias-workflow run <config.json> [--output <dir>] [--yes]`, 모델은 `bias_workflow` 도구(`action: run|validate|status`)로 합의 요약을 사용자에게 보여 확인받은 후 엔진을 분리 실행하고 완료 시 `summary.json`을 세션에 전달(도구에는 `--yes`가 없고 UI 없이는 합의 텍스트만 반환하므로 모델이 합의를 건너뛸 수 없다). 메인은 대화에서 설정 JSON을 쓰고 도구를 부른다. 설정은 `<project>/.pi/bias-workflow.json` → `~/.pi/agent/bias-workflow.json`의 `context` 키(`budgetTokens`, `keepRecentTokens`, `briefMaxTokens`, `minNewTokensBetweenCompactions`, `candidateMaxTokens`, `triggers{workflowRunCompleted,budget}`, `briefModel`, `modelOverrides{"provider/id":{budgetTokens,...}}`). 켜고 끄는 스위치는 패키지 등록 여부 하나다. 단독 확인은 별도 세션에서 `pi -e v2/extensions/index.ts`. 측정 근거는 `../v2/experiments/context-brief/results.md`.
 
 ## 증거와 메인 컨텍스트
 

@@ -5,10 +5,12 @@
  *    of work (src/context/brief.mjs, prompt v3), triggered primarily when a workflow run completes and
  *    otherwise by an absolute token budget (default 48K, per-model overrides, consecutive-compaction
  *    guard). On any failure the handler returns nothing and Pi's default compaction runs.
- * 2. Workflow launch: `/bias-workflow run <config.json> [--output <dir>]` validates the config, shows
- *    the agreement summary (intent, constraints, requirements, checks, objectives, budget,
- *    verification, models), asks for confirmation, then runs the engine detached. Completion posts the
- *    bounded summary (with `mainToVerify`) into the session and requests the brief compaction.
+ * 2. Workflow launch: `/bias-workflow run <config.json> [--output <dir>]` (user) or the `bias_workflow`
+ *    tool (model) validates the config, shows the agreement summary (intent, constraints,
+ *    requirements, checks, objectives, budget, verification, models), asks the user for confirmation,
+ *    then runs the engine detached. Completion posts the bounded summary (with `mainToVerify`) into
+ *    the session and requests the brief compaction. The model can never skip the user's agreement:
+ *    the tool has no `--yes`, and without a UI it only returns the agreement text.
  *
  * Package on/off is the only switch: there is no `enabled` flag. Config: <project>/.pi/bias-workflow.json
  * then ~/.pi/agent/bias-workflow.json, key `context` (see src/context/policy.mjs).
@@ -19,6 +21,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { uuidv7 } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { convertToLlm, serializeConversation } from "@earendil-works/pi-coding-agent";
 // Engine modules are plain ESM .mjs (tested without Pi); the extension is glue only.
@@ -180,6 +183,43 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     child.unref();
     return `bias-workflow: run ${id} started (pid ${record.pid ?? "?"}); output ${output}`;
   }
+
+  // Model-callable entry. The main session writes the config (intent, constraints, requirements,
+  // checks, candidates, evaluator) with its ordinary file tools, then calls this; the user still
+  // confirms the agreement in the UI before anything runs.
+  pi.registerTool({
+    name: "bias_workflow",
+    label: "bias-workflow",
+    description: "Run the bias-workflow engine on a workflow config (action run), list runs and the context policy state (status), or validate a config without running it (validate). `run` shows the user the agreement (intent, constraints, requirements, checks, objectives, budget, verification, roles) and needs their confirmation; the engine then runs detached and its bounded summary with `mainToVerify` arrives as a later message. Nothing is applied to the source by the engine.",
+    promptSnippet: "Launch, validate or inspect bias-workflow runs from a config file",
+    promptGuidelines: [
+      "Use bias_workflow when the user wants a task implemented and verified through the workflow (parallel candidates, trusted checks, transcript replay, cross-family review). Write the config file first, then call action run; the user confirms the agreement.",
+      "When the run's summary arrives, verify every item in summary.mainToVerify yourself before reporting.",
+    ],
+    parameters: Type.Object({
+      action: Type.Union([Type.Literal("run"), Type.Literal("status"), Type.Literal("validate")]),
+      configFile: Type.Optional(Type.String({ description: "Workflow config JSON, relative to the session cwd (run, validate)" })),
+      output: Type.Optional(Type.String({ description: "Output directory (run); default: a fresh temp directory" })),
+    }),
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      if (params.action === "status") {
+        const p = ensurePolicy(ctx);
+        const runs = [...launches.values()].map((l) => ({ id: l.id, status: l.status, exitCode: l.exitCode, output: l.output, configFile: l.configFile, startedAt: l.startedAt }));
+        const text = [`context: budget ${p.resolved.budgetTokens} (window-limited: ${p.resolved.budgetLimitedByWindow}), compactions ${p.state.compactions}, last ${p.state.lastReason ?? "none"}, pending event ${pendingEventCompaction}`, ...runs.map((r) => `run ${r.id}: ${r.status}${r.exitCode === null ? "" : ` (exit ${r.exitCode})`} → ${r.output}`), ...(configProblems.length ? [`config problems: ${configProblems.join("; ")}`] : [])].join("\n");
+        return { content: [{ type: "text", text }], details: { runs, context: p.resolved, state: p.state } };
+      }
+      if (!params.configFile) return { content: [{ type: "text", text: `bias_workflow ${params.action}: configFile is required` }], details: {}, isError: true };
+      if (params.action === "validate") {
+        const configFile = path.resolve(ctx.cwd, params.configFile);
+        if (!existsSync(configFile)) return { content: [{ type: "text", text: `config not found: ${configFile}` }], details: {}, isError: true };
+        try { const config = validateConfig(JSON.parse(readFileSync(configFile, "utf8"))) as WorkflowConfig; return { content: [{ type: "text", text: `valid\n${agreementText(configFile, config, "(not run)")}` }], details: { valid: true } }; }
+        catch (error) { return { content: [{ type: "text", text: `invalid config: ${error instanceof Error ? error.message : String(error)}` }], details: { valid: false }, isError: true }; }
+      }
+      const msg = await launch(params.configFile, params.output, false, ctx);
+      const started = msg.startsWith("bias-workflow: run");
+      return { content: [{ type: "text", text: started ? `${msg}\nThe summary arrives as a bias-workflow-result message when the run ends; verify its mainToVerify items yourself.` : msg }], details: { started }, isError: !started && !msg.includes("declined") };
+    },
+  });
 
   pi.registerCommand("bias-workflow", {
     description: "run <config.json> [--output <dir>] [--yes] | status",
