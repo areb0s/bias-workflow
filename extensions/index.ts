@@ -79,18 +79,22 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     const p = ensurePolicy(ctx);
     const resolved = p.resolved;
     const model = resolved.briefModel ? ctx.modelRegistry.find(resolved.briefModel.split("/")[0]!, resolved.briefModel.slice(resolved.briefModel.indexOf("/") + 1)) : ctx.model;
-    if (!model) { if (ctx.hasUI) ctx.ui.notify("bias-workflow: no model for the brief; default compaction", "warning"); return; }
+    // Diagnostics go into the session as custom entries (headless runs have no UI).
+    const diag = (data: Record<string, unknown>) => { try { pi.appendEntry(ENTRY, { kind: "brief-diagnostic", ...data }); } catch { /* best effort */ } };
+    if (!model) { diag({ problem: "no model for the brief" }); if (ctx.hasUI) ctx.ui.notify("bias-workflow: no model for the brief; default compaction", "warning"); return; }
     const { preparation, branchEntries, signal } = event;
+    try {
     const request = prepareBriefRequest({ preparation, branchEntries, resolved });
     const prompt = request.build(serializeConversation(convertToLlm(request.messages)));
-    try {
+    diag({ stage: "request", handoff: request.handoff.kind, candidates: request.candidates.length, promptChars: prompt.length, model: modelKeyOf(model) });
       const response = await ctx.modelRegistry.complete(model, { messages: [{ role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() }] }, { maxTokens: resolved.briefMaxTokens * 2, signal, cacheRetention: "none", sessionId: uuidv7() });
       const text = response.content.filter((c): c is { type: "text"; text: string } => c.type === "text").map((c) => c.text).join("\n");
       const accepted = acceptBrief(text, resolved);
-      if (!accepted.ok) { if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief rejected (${accepted.problems.join("; ")}); default compaction`, "warning"); return; }
+      if (!accepted.ok) { diag({ problem: "brief rejected", problems: accepted.problems, stopReason: response.stopReason, textChars: text.length, head: text.slice(0, 300) }); if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief rejected (${accepted.problems.join("; ")}); default compaction`, "warning"); return; }
       pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, harvest: request.harvest, briefTokens: accepted.tokens, tokensBefore: preparation.tokensBefore, reason: event.reason, model: modelKeyOf(model), tokensAfter: estimateAfterCompaction(accepted.brief!, resolved) });
       return { compaction: { summary: accepted.brief!, firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore, usage: response.usage } };
     } catch (error) {
+      diag({ problem: "brief failed", error: error instanceof Error ? `${error.message}\n${error.stack ?? ""}`.slice(0, 1200) : String(error), aborted: signal.aborted });
       if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief failed (${error instanceof Error ? error.message : String(error)}); default compaction`, "warning");
       return;
     }

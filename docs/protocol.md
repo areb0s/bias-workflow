@@ -95,7 +95,7 @@ summary는 구현자의 설명이지 평가 근거를 대신하는 PASS가 아�
 - verdict/status는 `pass`, `fail`, `unknown`.
 - PASS finding은 비어 있지 않은 근거와 이유가 필요하다.
 - 파일 근거는 사본에 존재하는 상대 파일 경로여야 한다. 외부 경로·디렉터리·없는 파일은 거부한다.
-- `check:<id>`는 실제 검사 결과를 참조한다. PASS의 근거라면 그 검사가 통과했고 해당 요구를 covers에 포함해야 한다.
+- `check:<id>`는 실제 검사 결과를 참조한다. PASS의 근거라면 그 검사가 통과했고 해당 요구를 covers에 포함해야 한다. 없는 검사나 실패한 검사를 PASS 근거로 대면 차단. 통과했지만 covers에 없는 요구에 대면 그 인용만 제거하고(`warning:uncovered-check-citation`), 남는 근거가 없으면 그 finding은 unknown, verdict가 pass였다면 unknown으로 내린다(E2E run2에서 Sonnet 평가자가 상세 요구에 `check:held-out`를 대 실행 전체가 차단된 뒤 완화).
 - core constraint와 새 상세 요구는 사본 파일을 근거로 따로 검토한다. 기본 검사 매핑만으로 자동 충족 처리하지 않는다.
 - 전체 PASS인데 finding에 FAIL/UNKNOWN이 있으면 차단한다.
 - 호스트 검사 FAIL은 모델 PASS로 덮을 수 없다.

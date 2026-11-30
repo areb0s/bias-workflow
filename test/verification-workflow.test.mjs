@@ -63,3 +63,17 @@ for(const mode of ['bad-observation-line','bad-evidence-line']) test(`${mode}: a
   const ctx=await setup({evaluator:mode}); const result=await run(ctx);
   assert.equal(result.status,'blocked'); assert.equal(result.failure.code,'invalid_evidence'); assert.equal(result.rounds[0].adopted,false);
 });
+test('a check cited for a requirement it does not cover is dropped: PASS without other evidence becomes unknown, the run is not blocked',async()=>{
+  const ctx=await setup({evaluator:'uncovered-check'}); const result=await run(ctx);
+  assert.equal(result.status,'completed');
+  const e=alpha(result).evaluation;
+  const f=e.findings.find(x=>x.requirementId==='constraint-1');
+  assert.equal(f.status,'unknown'); assert.deepEqual(f.evidence,[]);
+  assert.equal(e.verdict,'unknown');
+  // both candidates get the same fixture evaluator, so neither can be adopted; the baseline stays
+  assert.deepEqual(result.rounds[0].candidates.map(c=>c.evaluation.verdict),['unknown','unknown']); assert.equal(result.rounds[0].selected,'baseline');
+  assert.ok(e.verification.items.some(i=>i.class==='warning:uncovered-check-citation'));
+  const withFile=await setup({evaluator:'uncovered-check-with-file'}); const r2=await run(withFile);
+  const f2=alpha(r2).evaluation.findings.find(x=>x.requirementId==='constraint-1');
+  assert.equal(f2.status,'pass'); assert.deepEqual(f2.evidence,['unique.mjs']); assert.equal(alpha(r2).evaluation.verdict,'pass');
+});

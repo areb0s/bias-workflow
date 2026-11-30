@@ -65,6 +65,9 @@ async function main() {
     if(mode==='unsupported-pass') {reply.verdict='pass'; reply.findings[0].status='unknown';}
     if(mode==='missing-finding') reply.findings.pop();
     if(mode==='observe') { reply.findings[0].evidence=['unique.mjs:1']; reply.observations=[{file:'unique.mjs',line:1,severity:'likely',note:'Set iteration order relied upon; fine for integers'},{file:'unique.mjs',severity:'certain',note:'no input validation'}]; }
+    // Candidate artifacts only (the baseline source says 'repeatedly scans'): an unknown baseline would block the run by design.
+    if(mode==='uncovered-check' && !source.includes('repeatedly scans')) { const f=reply.findings.find(x=>x.requirementId==='constraint-1'); f.evidence=['check:behavior-work']; }
+    if(mode==='uncovered-check-with-file' && !source.includes('repeatedly scans')) { const f=reply.findings.find(x=>x.requirementId==='constraint-1'); f.evidence=['unique.mjs','check:behavior-work']; }
     if(mode==='bad-observation-line') reply.observations=[{file:'unique.mjs',line:9999,severity:'possible',note:'out of range'}];
     if(mode==='bad-evidence-line') reply.findings[0].evidence=['unique.mjs:9999'];
     const fresh=reply.findings.find(f=>f.requirementId==='fresh-output');

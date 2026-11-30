@@ -127,17 +127,34 @@ export async function runWorkflow({configFile,output,signal}) {
         insist(ref.line<=lineCounts.get(ref.file),'invalid_evidence',`Reviewer ${label} line out of range: ${value}`);
       }
     };
-    for(const finding of reply.findings) for(const evidence of finding.evidence) {
-      if(evidence.startsWith('check:')) {
-        const check=checkResults.find(c=>c.id===evidence.slice(6));
-        insist(check && (finding.status !== 'pass' || (check.passed && check.covers.includes(finding.requirementId))),'invalid_evidence','Check evidence does not prove this requirement');
-      } else await fileRef(evidence,'evidence');
+    // Check citations: a passing check proves only the requirements it covers. A citation outside
+    // that coverage is not fabrication (the check exists and passed), so it is dropped rather than
+    // blocking the run; a PASS left without evidence becomes unknown, and a verdict resting on it
+    // becomes unknown too. Unknown checks and failed checks cited as proof still block.
+    let downgraded=0;
+    for(const finding of reply.findings) {
+      const kept=[];
+      for(const evidence of finding.evidence) {
+        if(evidence.startsWith('check:')) {
+          const check=checkResults.find(c=>c.id===evidence.slice(6));
+          insist(check,'invalid_evidence',`Unknown check cited as evidence: ${evidence}`);
+          if(finding.status==='pass') {
+            insist(check.passed,'invalid_evidence','A failed check cannot prove a requirement');
+            if(!check.covers.includes(finding.requirementId)) { verified.items.push({class:'warning:uncovered-check-citation',detail:`finding ${finding.requirementId} cited check:${check.id}, which covers ${check.covers.join(', ')}; the citation was dropped`}); continue; }
+          }
+          kept.push(evidence);
+        } else { await fileRef(evidence,'evidence'); kept.push(evidence); }
+      }
+      if(finding.status==='pass' && kept.length===0) { finding.status='unknown'; finding.reason=`${finding.reason} [engine: the only evidence was a check that does not cover this requirement]`; downgraded++; }
+      finding.evidence=kept;
     }
+    let reviewedVerdict=reviewed;
+    if(downgraded>0 && reviewedVerdict==='pass') reviewedVerdict='unknown';
     const observations=reply.observations ?? [];
     for(const o of observations) await fileRef(o.line ? `${o.file}:${o.line}` : o.file,'observation');
     await assertTree(workspace,manifest.digest,b.maxSnapshotBytes);
     await assertTree(artifact.path,artifact.digest,b.maxSnapshotBytes);
-    const verdict=checkResults.some(c=>!c.passed) || reviewed==='fail' || verified.blocking.length>0 ? 'fail' : reviewed;
+    const verdict=checkResults.some(c=>!c.passed) || reviewedVerdict==='fail' || verified.blocking.length>0 ? 'fail' : reviewedVerdict;
     const result={evaluation:label,specDigest:digest(activeSpec),snapshotDigest:artifact.digest,verdict,metrics,checks:checkResults,findings:reply.findings,observations,verification:verified,evidence:path.relative(root,path.join(dir,'result.json')).split(path.sep).join('/')};
     await writeJson(path.join(dir,'result.json'),result);
     await journal.record('evaluation_finished',{evaluation:label,verdict,metrics});
