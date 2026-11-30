@@ -19,7 +19,6 @@
 
 export const DEFAULT_CONTEXT_CONFIG = Object.freeze({
   budgetTokens: 48000,
-  keepRecentTokens: 10000,
   briefMaxTokens: 4000,
   minNewTokensBetweenCompactions: 8000,
   candidateMaxTokens: 6000,
@@ -34,10 +33,12 @@ const isInt = (v) => Number.isSafeInteger(v) && v >= 0;
 export function normalizeConfig(raw = {}) {
   const problems = [];
   const out = { ...DEFAULT_CONTEXT_CONFIG, triggers: { ...DEFAULT_CONTEXT_CONFIG.triggers }, modelOverrides: {} };
-  for (const key of ['budgetTokens', 'keepRecentTokens', 'briefMaxTokens', 'minNewTokensBetweenCompactions', 'candidateMaxTokens']) {
+  for (const key of ['budgetTokens', 'briefMaxTokens', 'minNewTokensBetweenCompactions', 'candidateMaxTokens']) {
     if (raw[key] === undefined) continue;
     if (isInt(raw[key]) && raw[key] > 0) out[key] = raw[key]; else problems.push(`${key} must be a positive safe integer`);
   }
+  // What compaction keeps is Pi's decision (settings `compaction.keepRecentTokens`); this module only reads it.
+  if (raw.keepRecentTokens !== undefined) problems.push('keepRecentTokens is not a bias-workflow setting; set compaction.keepRecentTokens in Pi settings');
   if (raw.briefModel !== undefined && raw.briefModel !== null) {
     if (typeof raw.briefModel === 'string' && /^[^/\s]+\/[^\s]+$/.test(raw.briefModel)) out.briefModel = raw.briefModel; else problems.push('briefModel must be "provider/modelId" or null');
   }
@@ -54,7 +55,7 @@ export function normalizeConfig(raw = {}) {
       for (const [model, o] of Object.entries(raw.modelOverrides)) {
         if (!o || typeof o !== 'object') { problems.push(`modelOverrides.${model} must be an object`); continue; }
         const entry = {};
-        for (const key of ['budgetTokens', 'keepRecentTokens', 'briefMaxTokens']) {
+        for (const key of ['budgetTokens', 'briefMaxTokens']) {
           if (o[key] === undefined) continue;
           if (isInt(o[key]) && o[key] > 0) entry[key] = o[key]; else problems.push(`modelOverrides.${model}.${key} must be a positive safe integer`);
         }
@@ -62,7 +63,6 @@ export function normalizeConfig(raw = {}) {
       }
     } else problems.push('modelOverrides must be an object keyed by provider/modelId');
   }
-  if (out.keepRecentTokens + out.briefMaxTokens >= out.budgetTokens) problems.push('keepRecentTokens + briefMaxTokens must be below budgetTokens, otherwise every compaction re-triggers');
   return { config: out, problems };
 }
 
@@ -80,7 +80,6 @@ export function resolveForModel(config, modelKey, contextWindow, reserveTokens =
     budgetTokens: Math.min(budget, ceiling),
     budgetLimitedByWindow: budget > ceiling,
     windowCeiling: ceiling,
-    keepRecentTokens: o.keepRecentTokens ?? config.keepRecentTokens,
     briefMaxTokens: o.briefMaxTokens ?? config.briefMaxTokens,
     minNewTokensBetweenCompactions: config.minNewTokensBetweenCompactions,
     candidateMaxTokens: config.candidateMaxTokens,

@@ -9,13 +9,14 @@ const goodBrief = BRIEF_SECTIONS.map((s) => `## ${s}\n- x`).join('\n');
 test('normalizeConfig: defaults, overrides, triggers and validation', () => {
   const { config, problems } = normalizeConfig({ budgetTokens: 60000, triggers: { budget: false }, modelOverrides: { 'a/b': { budgetTokens: 24000 } } });
   assert.equal(config.budgetTokens, 60000);
-  assert.equal(config.keepRecentTokens, DEFAULT_CONTEXT_CONFIG.keepRecentTokens);
+  assert.equal(config.briefMaxTokens, DEFAULT_CONTEXT_CONFIG.briefMaxTokens);
+  assert.equal('keepRecentTokens' in config, false);
   assert.deepEqual(config.triggers, { workflowRunCompleted: true, budget: false });
   assert.deepEqual(config.modelOverrides, { 'a/b': { budgetTokens: 24000 } });
   assert.deepEqual(problems, []);
   const bad = normalizeConfig({ budgetTokens: -1, keepRecentTokens: 40000, briefMaxTokens: 10000, triggers: { budget: 'yes' }, modelOverrides: [] });
   assert.ok(bad.problems.some((p) => p.includes('budgetTokens')));
-  assert.ok(bad.problems.some((p) => p.includes('re-triggers')));
+  assert.ok(bad.problems.some((p) => p.includes('keepRecentTokens is not a bias-workflow setting')));
   assert.ok(bad.problems.some((p) => p.includes('triggers.budget')));
   assert.ok(bad.problems.some((p) => p.includes('modelOverrides must be an object')));
 });
@@ -135,15 +136,51 @@ test('createContextPolicy: the budget is growth since a measured baseline, so th
   assert.equal(p.onTokens({ tokens: 75000 }).reason, 'under-budget');
   assert.equal(p.onTokens({ tokens: 100000 }).reason, 'under-budget');
   assert.equal(p.onTokens({ tokens: 75000 + 48001 }).trigger, true);
-  // A model switch changes the prefix: the baseline is re-measured, not reused.
+  p.recordCompaction({ tokensAfter: 20000 });
+  assert.equal(p.onTokens({ tokens: 75000 }).reason, 'baseline-calibrated');
+  // A model switch changes the prefix: the baseline is re-measured, not reused (no growth to carry here).
   p.setModel('x/other', 1000000);
   assert.equal(p.state.baselineProvisional, true);
+  assert.equal(p.state.carriedGrowth, 0);
   assert.equal(p.onTokens({ tokens: 40000 }).reason, 'baseline-calibrated');
   assert.equal(p.onTokens({ tokens: 88000 }).reason, 'under-budget');
   assert.equal(p.onTokens({ tokens: 88001 }).trigger, true);
   // Same model again: baseline kept.
   p.setModel('x/other', 1000000);
   assert.equal(p.state.baselineProvisional, false);
+});
+
+test('createContextPolicy: first-response measurement excludes the user message and the first turn; growth is carried across a model switch and a restart', () => {
+  const { config } = normalizeConfig({ budgetTokens: 48000 });
+  const p = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 1000000 });
+  p.recordCompaction({ tokensAfter: 30000, reason: 'workflow-run-completed' });
+  // Provider counted 69,000 for the first request: prefix + brief + kept + a 1,000-token user message.
+  assert.equal(p.onFirstResponse({ promptTokens: 69000, userMessageTokens: 1000 }), 68000);
+  assert.equal(p.state.baselineSource, 'first-response');
+  assert.equal(p.onFirstResponse({ promptTokens: 90000 }), null); // later responses do not move it
+  // The whole first turn (user message, tool output, response) counts as growth: 75.5K at turn end = 7.5K.
+  assert.equal(p.onTokens({ tokens: 75500 }).reason, 'under-budget');
+  assert.equal(p.onTokens({ tokens: 75500 }).growth, 7500);
+  assert.equal(p.onTokens({ tokens: 68000 + 48001 }).trigger, true);
+  // Model switch at 100K (32K of growth): the new provider counts 140K for its first request.
+  p.onTokens({ tokens: 100000 });
+  p.setModel('x/other', 1000000);
+  assert.equal(p.state.carriedGrowth, 32000);
+  assert.equal(p.onFirstResponse({ promptTokens: 140000, userMessageTokens: 500 }), 140000 - 500 - 32000);
+  assert.equal(p.onTokens({ tokens: 140000 + 15000 }).reason, 'under-budget'); // 32K carried + 15.5K new
+  assert.equal(p.onTokens({ tokens: 140000 + 16001 }).trigger, true);
+  // Restart: restored baseline plus the last measured size carry the growth into the re-measurement.
+  const r = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 1000000 });
+  r.restore({ baseline: 68000, lastTokens: 90000 });
+  assert.equal(r.state.baselineProvisional, true);
+  assert.equal(r.state.carriedGrowth, 22000);
+  assert.equal(r.onFirstResponse({ promptTokens: 92000, userMessageTokens: 0 }), 70000);
+  // Restart without a later measurement: nothing to carry.
+  const r2 = createContextPolicy(config, { modelKey: 'x/y' });
+  r2.restore({ baseline: 68000 });
+  assert.equal(r2.state.carriedGrowth, 0);
+  assert.equal(r2.onTokens({ tokens: 70000 }).reason, 'baseline-calibrated');
+  assert.equal(r2.state.baselineSource, 'turn-end');
   // Window ceiling is the last resort (small window, big baseline).
   const small = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 100000, reserveTokens: 16384 });
   assert.equal(small.onTokens({ tokens: 50000 }).reason, 'baseline-calibrated');
@@ -228,7 +265,8 @@ test('hook: transition harvests user messages outside the window; brief handoff 
   assert.equal(acceptBrief(briefText, resolved).ok, true);
   assert.equal(acceptBrief('', resolved).ok, false);
   assert.equal(acceptBrief('## Task only', resolved).ok, false);
-  assert.equal(estimateAfterCompaction('x'.repeat(4000), resolved), 9000 + 1000 + resolved.keepRecentTokens);
+  assert.equal(estimateAfterCompaction('x'.repeat(4000), 20000), 9000 + 1000 + 20000);
+  assert.equal(estimateAfterCompaction('x'.repeat(4000)), 9000 + 1000 + 20000);
   assert.equal(modelKeyOf({ provider: 'claude-bridge', id: 'claude-fable-5-1' }), 'claude-bridge/claude-fable-5-1');
   assert.equal(modelKeyOf(undefined), null);
   const withBriefModel = normalizeConfig({ briefModel: 'openai-codex/gpt-6.1-sol' });

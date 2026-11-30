@@ -7,6 +7,8 @@ import { harvestUserMessages } from './harvest.mjs';
 // Only for the provisional post-compaction estimate (replaced by the first real measurement). A bare
 // session measured ~9K; behind a provider that wraps the prompt and tools it was 30-50K.
 export const PREFIX_TOKENS_ESTIMATE = 9000;
+// Pi's default for `compaction.keepRecentTokens` (docs/settings.md); the host passes the live value.
+export const PI_KEEP_RECENT_TOKENS_DEFAULT = 20000;
 
 export const modelKeyOf = (model) => (model ? `${model.provider}/${model.id}` : null);
 
@@ -49,7 +51,22 @@ export function acceptBrief(text, resolved) {
 }
 
 // Context size right after a compaction, for the consecutive-compaction guard (Pi reports null
-// until the next assistant response).
-export function estimateAfterCompaction(briefText, resolved, prefixTokens = PREFIX_TOKENS_ESTIMATE) {
-  return prefixTokens + estimateTokensFromText(briefText) + resolved.keepRecentTokens;
+// until the next assistant response). `keepRecentTokens` is Pi's setting: what it left uncompacted.
+export function estimateAfterCompaction(briefText, keepRecentTokens = PI_KEEP_RECENT_TOKENS_DEFAULT, prefixTokens = PREFIX_TOKENS_ESTIMATE) {
+  return prefixTokens + estimateTokensFromText(briefText) + keepRecentTokens;
+}
+
+// Provider-counted size of a request: everything the model read. Excludes the response.
+export function promptTokensOf(usage) {
+  if (!usage) return null;
+  const n = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+  return n > 0 ? n : null;
+}
+
+// Text of a user message (string or text parts), for the user-message estimate.
+export function userMessageText(message) {
+  if (!message || message.role !== 'user') return '';
+  const c = message.content;
+  if (typeof c === 'string') return c;
+  return Array.isArray(c) ? c.filter((p) => p && p.type === 'text').map((p) => p.text ?? '').join('\n') : '';
 }

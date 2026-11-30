@@ -42,33 +42,76 @@ export function loadContextConfig({ projectDir, homeDir, readFile = (f) => readF
  */
 export function createContextPolicy(config, { modelKey = null, contextWindow = Infinity, reserveTokens = 16384 } = {}) {
   let resolved = resolveForModel(config, modelKey, contextWindow, reserveTokens);
-  // `baseline` is the provider-measured context size the budget is counted from. It is provisional
+  // `baseline` is the provider-measured context size the budget is counted from: prefix + brief +
+  // the recent messages Pi kept, i.e. the state right after the last compaction. It is provisional
   // (an estimate, or stale) right after a compaction, at session start and after a model switch,
   // because the fixed prefix differs per provider and Pi cannot measure until the next model response.
-  // The first real measurement replaces it without triggering. Growth = tokens - baseline is pure
-  // content, whatever the prefix is (9K bare, 30-50K behind a provider that wraps the prompt).
-  const state = { baseline: null, baselineProvisional: true, baselineModelKey: modelKey, measuredSinceCompaction: false, compactions: 0, lastReason: null, pendingEvent: null };
+  // The preferred measurement is the first response's prompt size minus the user message that
+  // triggered it (`onFirstResponse`); the first end-of-turn measurement is the fallback. Growth =
+  // tokens - baseline is then content added since the compaction, whatever the prefix is.
+  // When the prefix changes (model switch, restart) the growth so far is carried into the new
+  // baseline instead of being forgiven.
+  const state = {
+    baseline: null, baselineProvisional: true, baselineSource: null, baselineModelKey: modelKey,
+    carriedGrowth: 0, lastTokens: null, measuredSinceCompaction: false,
+    compactions: 0, lastReason: null, pendingEvent: null,
+  };
 
+  const setBaseline = (tokens, source) => {
+    state.baseline = Math.max(0, Math.round(tokens - state.carriedGrowth));
+    state.carriedGrowth = 0;
+    state.baselineProvisional = false;
+    state.baselineSource = source;
+    state.baselineModelKey = modelKey;
+  };
+  // End-of-turn fallback: only when no first-response measurement arrived.
   const calibrate = (tokens) => {
     if (!Number.isFinite(tokens)) return false;
+    state.lastTokens = tokens;
     state.measuredSinceCompaction = true;
     if (!state.baselineProvisional && state.baseline !== null) return false;
-    state.baseline = tokens;
-    state.baselineProvisional = false;
-    state.baselineModelKey = modelKey;
+    setBaseline(tokens, 'turn-end');
     return true;
   };
   const guard = (tokens) => state.baseline !== null && Number.isFinite(tokens) && tokens - state.baseline < resolved.minNewTokensBetweenCompactions;
+  // The prefix is about to differ: keep what was added since the baseline as carried growth.
+  const invalidate = () => {
+    if (state.baseline !== null && state.lastTokens !== null && !state.baselineProvisional) state.carriedGrowth = Math.max(0, state.lastTokens - state.baseline);
+    state.baselineProvisional = true;
+  };
 
   return {
     get resolved() { return resolved; },
     get state() { return { ...state }; },
     /** @param {string | null} nextModelKey @param {number} [nextWindow] */
     setModel(nextModelKey, nextWindow = contextWindow) {
-      if (nextModelKey !== state.baselineModelKey) state.baselineProvisional = true; // different prefix: re-measure
+      if (nextModelKey !== state.baselineModelKey) { invalidate(); state.baselineModelKey = nextModelKey; }
       modelKey = nextModelKey; contextWindow = nextWindow;
       resolved = resolveForModel(config, modelKey, contextWindow, reserveTokens);
       return resolved;
+    },
+
+    // First assistant response after a compaction (or start / switch): `promptTokens` is what the
+    // provider counted for the request (input + cache read + cache write), which is prefix + brief +
+    // kept messages + the user message; `userMessageTokens` is an estimate of that user message.
+    // Returns the new baseline, or null when the baseline was already measured.
+    /** @param {{ promptTokens: number | null, userMessageTokens?: number }} m @returns {number | null} */
+    onFirstResponse({ promptTokens, userMessageTokens = 0 }) {
+      if (!Number.isFinite(promptTokens)) return null;
+      state.measuredSinceCompaction = true;
+      if (!state.baselineProvisional && state.baseline !== null) return null;
+      setBaseline(promptTokens - Math.max(0, userMessageTokens || 0), 'first-response');
+      return state.baseline;
+    },
+
+    // Session restart: the recorded baseline and the last measured size, so growth is carried.
+    /** @param {{ baseline: number | null, lastTokens?: number | null }} r */
+    restore({ baseline, lastTokens = null }) {
+      if (!Number.isFinite(baseline)) return;
+      state.baseline = baseline; state.baselineProvisional = false; state.baselineSource = 'restored';
+      state.lastTokens = Number.isFinite(lastTokens) ? lastTokens : null;
+      state.measuredSinceCompaction = state.lastTokens !== null;
+      invalidate(); // the prefix may differ after a restart (tools, extensions): re-measure, carry growth
     },
 
     // Called when a workflow run finishes. Returns a decision; the host compacts when `trigger` is true.
@@ -85,7 +128,7 @@ export function createContextPolicy(config, { modelKey = null, contextWindow = I
     // Called when the host knows the current context size (e.g. after each agent turn).
     onTokens({ tokens }) {
       if (!resolved.triggers.budget) return { trigger: false, reason: 'budget-trigger-disabled' };
-      if (calibrate(tokens)) return { trigger: false, reason: 'baseline-calibrated', baseline: tokens };
+      if (calibrate(tokens)) return { trigger: false, reason: 'baseline-calibrated', baseline: state.baseline };
       return shouldTrigger({ tokens, baseline: state.baseline, budgetTokens: resolved.budgetTokens, windowCeiling: resolved.windowCeiling });
     },
 
@@ -93,6 +136,9 @@ export function createContextPolicy(config, { modelKey = null, contextWindow = I
     recordCompaction({ tokensAfter, reason = state.pendingEvent ?? 'over-budget' }) {
       state.baseline = Number.isFinite(tokensAfter) ? tokensAfter : 0;
       state.baselineProvisional = true;
+      state.baselineSource = 'estimate';
+      state.carriedGrowth = 0;
+      state.lastTokens = null;
       state.measuredSinceCompaction = false;
       state.compactions++;
       state.lastReason = reason;

@@ -26,7 +26,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { convertToLlm, serializeConversation } from "@earendil-works/pi-coding-agent";
 // Engine modules are plain ESM .mjs (tested without Pi); the extension is glue only.
 import { loadContextConfig, createContextPolicy } from "../src/context/policy.mjs";
-import { prepareBriefRequest, acceptBrief, estimateAfterCompaction, modelKeyOf } from "../src/context/hook.mjs";
+import { prepareBriefRequest, acceptBrief, estimateAfterCompaction, modelKeyOf, promptTokensOf, userMessageText, PI_KEEP_RECENT_TOKENS_DEFAULT } from "../src/context/hook.mjs";
+import { estimateTokensFromText } from "../src/context/brief.mjs";
 import { validateConfig } from "../src/contracts.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -64,17 +65,51 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     return policy;
   }
 
+  // Pi decides what a compaction keeps; the estimate of the post-compaction size reads that setting.
+  function keepRecentTokens(): number {
+    const settings = pi.getSettings() as { compaction?: { keepRecentTokens?: number } };
+    return settings.compaction?.keepRecentTokens ?? PI_KEEP_RECENT_TOKENS_DEFAULT;
+  }
+
   pi.on("session_start", (_event, ctx) => {
     policy = null;
+    lastUserText = "";
     const p = ensurePolicy(ctx);
-    // Restore the guard's reference point from the last recorded compaction on this session.
+    // Restore the reference point from this session's records: the last compaction (estimate), the
+    // last measured baseline after it, and the last measured size so growth since then is carried.
+    let lastTokens: number | null = null;
+    let restoredBaseline: number | null = null;
     for (const entry of ctx.sessionManager.getEntries()) {
       if (entry.type === "custom" && entry.customType === ENTRY) {
-        const data = entry.data as { tokensAfter?: number; reason?: string } | undefined;
-        if (data && Number.isFinite(data.tokensAfter)) p.recordCompaction({ tokensAfter: data.tokensAfter as number, reason: data.reason ?? "restored" });
+        const data = entry.data as { kind?: string; tokensAfter?: number; tokens?: number; reason?: string } | undefined;
+        if (data && Number.isFinite(data.tokensAfter)) { p.recordCompaction({ tokensAfter: data.tokensAfter as number, reason: data.reason ?? "restored" }); restoredBaseline = null; lastTokens = null; }
+        else if (data?.kind === "baseline" && Number.isFinite(data.tokens)) { restoredBaseline = data.tokens as number; lastTokens = null; }
+      } else if (entry.type === "message" && entry.message.role === "assistant") {
+        const u = (entry.message as { usage?: { input: number; output: number; cacheRead: number; cacheWrite: number } }).usage;
+        if (u) lastTokens = u.input + u.output + u.cacheRead + u.cacheWrite;
       }
     }
+    if (restoredBaseline !== null) p.restore({ baseline: restoredBaseline, lastTokens });
     if (configProblems.length && ctx.hasUI) ctx.ui.notify(`bias-workflow context config: ${configProblems.join("; ")}`, "warning");
+  });
+
+  // Baseline measurement: the first assistant response after a compaction (or start / model switch)
+  // reports the prompt size the provider counted; minus the user message that is prefix + brief +
+  // kept messages. Measured here rather than at turn end so the first turn's work counts as growth.
+  let lastUserText = "";
+  pi.on("message_end", (event, ctx) => {
+    const m = event.message as { role: string; content: unknown; usage?: { input: number; output: number; cacheRead: number; cacheWrite: number }; stopReason?: string };
+    if (m.role === "user") { lastUserText = userMessageText(m); return; }
+    if (m.role !== "assistant" || !m.usage || m.stopReason === "error" || m.stopReason === "aborted") return;
+    const p = ensurePolicy(ctx);
+    if (!p.state.baselineProvisional) return;
+    const promptTokens = promptTokensOf(m.usage);
+    if (promptTokens === null) return;
+    const userMessageTokens = estimateTokensFromText(lastUserText);
+    const carried = p.state.carriedGrowth;
+    const baseline = p.onFirstResponse({ promptTokens, userMessageTokens });
+    if (baseline === null) return;
+    try { pi.appendEntry(ENTRY, { kind: "baseline", tokens: baseline, promptTokens, userMessageTokens, carriedGrowth: carried, source: "first-response", model: modelKeyOf(ctx.model) }); } catch { /* best effort */ }
   });
 
   // Brief-style compaction. Returning undefined falls back to Pi's default summary.
@@ -94,7 +129,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
       const text = response.content.filter((c): c is { type: "text"; text: string } => c.type === "text").map((c) => c.text).join("\n");
       const accepted = acceptBrief(text, resolved);
       if (!accepted.ok) { diag({ problem: "brief rejected", problems: accepted.problems, stopReason: response.stopReason, textChars: text.length, head: text.slice(0, 300) }); if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief rejected (${accepted.problems.join("; ")}); default compaction`, "warning"); return; }
-      pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, harvest: request.harvest, briefTokens: accepted.tokens, tokensBefore: preparation.tokensBefore, reason: event.reason, model: modelKeyOf(model), tokensAfter: estimateAfterCompaction(accepted.brief!, resolved) });
+      pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, harvest: request.harvest, briefTokens: accepted.tokens, tokensBefore: preparation.tokensBefore, reason: event.reason, model: modelKeyOf(model), tokensAfter: estimateAfterCompaction(accepted.brief!, keepRecentTokens()) });
       return { compaction: { summary: accepted.brief!, firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore, usage: response.usage } };
     } catch (error) {
       diag({ problem: "brief failed", error: error instanceof Error ? `${error.message}\n${error.stack ?? ""}`.slice(0, 1200) : String(error), aborted: signal.aborted });
@@ -107,7 +142,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     const p = ensurePolicy(ctx);
     const reason = pendingEventCompaction ? "workflow-run-completed" : event.reason === "manual" ? "manual" : "over-budget";
     pendingEventCompaction = false;
-    p.recordCompaction({ tokensAfter: estimateAfterCompaction(event.compactionEntry.summary, p.resolved), reason });
+    p.recordCompaction({ tokensAfter: estimateAfterCompaction(event.compactionEntry.summary, keepRecentTokens()), reason });
     if (!event.fromExtension) pi.appendEntry(ENTRY, { kind: "default-summary", reason, tokensAfter: p.state.baseline });
   });
 
@@ -132,7 +167,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     }
     if (tokens === null) return;
     const decision = p.onTokens({ tokens });
-    if (decision.reason === "baseline-calibrated") { try { pi.appendEntry(ENTRY, { kind: "baseline", tokens, model: modelKeyOf(ctx.model) }); } catch { /* best effort */ } }
+    if (decision.reason === "baseline-calibrated") { try { pi.appendEntry(ENTRY, { kind: "baseline", tokens: p.state.baseline, source: "turn-end", model: modelKeyOf(ctx.model) }); } catch { /* best effort */ } }
     if (decision.trigger) ctx.compact();
   });
 
@@ -208,7 +243,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
         const runs = [...launches.values()].map((l) => ({ id: l.id, status: l.status, exitCode: l.exitCode, output: l.output, configFile: l.configFile, startedAt: l.startedAt }));
         const usage = ctx.getContextUsage()?.tokens ?? null;
         const base = p.state.baseline;
-        const text = [`context: budget ${p.resolved.budgetTokens} tokens of growth since the baseline (window-limited: ${p.resolved.budgetLimitedByWindow}); now ${usage ?? "unknown"}; baseline ${base ?? "none"}${p.state.baselineProvisional ? " (provisional)" : ""}${usage !== null && base !== null ? `, growth ${usage - base}` : ""}; compactions ${p.state.compactions}, last ${p.state.lastReason ?? "none"}, pending event ${pendingEventCompaction}`, ...runs.map((r) => `run ${r.id}: ${r.status}${r.exitCode === null ? "" : ` (exit ${r.exitCode})`} → ${r.output}`), ...(configProblems.length ? [`config problems: ${configProblems.join("; ")}`] : [])].join("\n");
+        const text = [`context: budget ${p.resolved.budgetTokens} tokens of growth since the baseline (window-limited: ${p.resolved.budgetLimitedByWindow}); now ${usage ?? "unknown"}; baseline ${base ?? "none"}${p.state.baselineProvisional ? " (provisional)" : ` (${p.state.baselineSource})`}${p.state.carriedGrowth ? `, carried growth ${p.state.carriedGrowth}` : ""}${usage !== null && base !== null ? `, growth ${usage - base}` : ""}; compactions ${p.state.compactions}, last ${p.state.lastReason ?? "none"}, pending event ${pendingEventCompaction}`, ...runs.map((r) => `run ${r.id}: ${r.status}${r.exitCode === null ? "" : ` (exit ${r.exitCode})`} → ${r.output}`), ...(configProblems.length ? [`config problems: ${configProblems.join("; ")}`] : [])].join("\n");
         return { content: [{ type: "text", text }], details: { runs, context: p.resolved, state: p.state } };
       }
       if (!params.configFile) return { content: [{ type: "text", text: `bias_workflow ${params.action}: configFile is required` }], details: {}, isError: true };
