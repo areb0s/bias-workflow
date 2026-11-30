@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "allowJs": true,
+    "checkJs": false,
+    "noUncheckedIndexedAccess": true,
+    "verbatimModuleSyntax": true,
+    "types": ["node"],
+    "baseUrl": ".",
+    "paths": {
+      "@earendil-works/*": ["C:/Users/lent1/.pi/agent/install/releases/1.6.0/node_modules/@earendil-works/*"]
+    },
+    "typeRoots": ["../bias-context-policy/node_modules/@types"]
+  },
+  "include": ["extensions/**/*.ts"]
+}

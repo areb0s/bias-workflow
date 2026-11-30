@@ -1,0 +1,65 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { readFile, readdir } from 'node:fs/promises';
+import { runWorkflow } from '../src/workflow.mjs';
+import { setup } from './helpers.mjs';
+
+const run=ctx=>runWorkflow({configFile:ctx.configFile,output:ctx.output});
+const alpha=result=>result.rounds[0].candidates.find(c=>c.id==='alpha');
+
+test('a worker transcript is replayed against the delivered artifact and recorded with the evaluation',async()=>{
+  const ctx=await setup({alpha:'transcript-ok'}); const result=await run(ctx);
+  assert.equal(result.status,'completed');
+  const v=alpha(result).evaluation.verification;
+  assert.equal(v.transcript,'replayed'); assert.equal(v.replay.summary.testRunsPassing,1); assert.equal(v.replay.claims[0].verdict,'corroborated');
+  assert.deepEqual(v.blocking,[]); assert.equal(alpha(result).evaluation.verdict,'pass');
+  // the sibling without a transcript is not penalised unless test evidence is required
+  const beta=result.rounds[0].candidates.find(c=>c.id==='beta');
+  assert.equal(beta.evaluation.verification.transcript,'unavailable'); assert.equal(beta.evaluation.verdict,'pass');
+  const record=JSON.parse(await readFile(path.join(ctx.output,alpha(result).evaluation.evidence.replace('result.json','verification.json')),'utf8'));
+  assert.equal(record.replay.summary.testRunsPassing,1);
+  assert.equal(alpha(result).provenance,undefined);
+});
+test('a delivery that contradicts what the worker tested fails even though the trusted checks pass',async()=>{
+  const ctx=await setup({alpha:'transcript-lie'}); const result=await run(ctx);
+  assert.equal(result.status,'completed');
+  const e=alpha(result).evaluation;
+  assert.equal(e.checks.every(c=>c.passed),true);
+  assert.equal(e.verdict,'fail');
+  assert.ok(e.verification.blocking.includes('contradicted-evidence') && e.verification.blocking.includes('contradicted-claim'));
+  assert.equal(result.rounds[0].selected,'beta');
+});
+test('requireTestEvidence blocks candidates whose session shows no reproducible test run',async()=>{
+  const ctx=await setup({alpha:'transcript-ok',verification:{requireTestEvidence:true}}); const result=await run(ctx);
+  assert.equal(result.status,'completed');
+  assert.equal(alpha(result).evaluation.verdict,'pass');
+  const beta=result.rounds[0].candidates.find(c=>c.id==='beta');
+  assert.equal(beta.evaluation.verdict,'fail'); assert.deepEqual(beta.evaluation.verification.blocking,['no-test-evidence']);
+  assert.equal(result.rounds[0].selected,'alpha');
+});
+test('hygiene: an external dependency fails the candidate when the workflow forbids it',async()=>{
+  const ctx=await setup({alpha:'external-dep',verification:{noExternalDependencies:true}}); const result=await run(ctx);
+  assert.equal(alpha(result).evaluation.verdict,'fail'); assert.deepEqual(alpha(result).evaluation.verification.blocking,['external-dependency']);
+  const lax=await setup({alpha:'external-dep'}); const r2=await run(lax);
+  assert.equal(alpha(r2).evaluation.verdict,'pass');
+});
+test('reviewer observations with file:line evidence are validated, kept with the evaluation, fed to the evolver and listed for the main session',async()=>{
+  const ctx=await setup({evaluator:'observe',evolver:'evolve-detail',rounds:2}); const result=await run(ctx);
+  assert.equal(result.status,'completed');
+  const e=alpha(result).evaluation;
+  assert.equal(e.observations.length,2); assert.equal(e.verdict,'pass');
+  const dirs=await readdir(path.join(ctx.output,'jobs'));
+  const requests=await Promise.all(dirs.map(d=>readFile(path.join(ctx.output,'jobs',d,'request.json'),'utf8').then(JSON.parse)));
+  const evolve=requests.find(r=>r.role==='evolve');
+  assert.equal(evolve.round.results[0].observations.length,2); assert.ok(Array.isArray(evolve.round.results[0].verification));
+  const summary=JSON.parse(await readFile(path.join(ctx.output,'summary.json'),'utf8'));
+  const kinds=summary.mainToVerify.map(i=>i.kind);
+  assert.ok(kinds.includes('observation'),'likely observation is listed');
+  assert.equal(summary.mainToVerify.some(i=>i.kind==='observation' && i.severity==='certain'),false,'certain observations are not re-verification items');
+  assert.ok(kinds.includes('verification-warning'),'no-test-evidence warning on the selected candidate is listed');
+});
+for(const mode of ['bad-observation-line','bad-evidence-line']) test(`${mode}: an out-of-range line reference cannot certify a result`,async()=>{
+  const ctx=await setup({evaluator:mode}); const result=await run(ctx);
+  assert.equal(result.status,'blocked'); assert.equal(result.failure.code,'invalid_evidence'); assert.equal(result.rounds[0].adopted,false);
+});

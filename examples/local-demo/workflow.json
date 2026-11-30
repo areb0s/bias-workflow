@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "source": "./source",
+  "files": [
+    "unique.mjs"
+  ],
+  "spec": {
+    "version": 1,
+    "parentDigest": null,
+    "core": {
+      "intent": "Return distinct integers in first-occurrence order without modifying the input; improve measured work.",
+      "constraints": [
+        "No external dependencies",
+        "Keep the exported unique(values) interface"
+      ],
+      "requirements": [
+        {
+          "id": "unique-order",
+          "text": "Return each integer once, preserving first occurrence, including empty and duplicate inputs."
+        },
+        {
+          "id": "input-preserved",
+          "text": "Do not mutate the caller's input array."
+        }
+      ]
+    },
+    "details": []
+  },
+  "checks": [
+    {
+      "id": "behavior-work",
+      "command": [
+        "node",
+        "{configDir}/verify.mjs"
+      ],
+      "covers": [
+        "unique-order",
+        "input-preserved"
+      ],
+      "metrics": [
+        "arrayReads"
+      ],
+      "verifierFiles": [
+        "./verify.mjs"
+      ]
+    }
+  ],
+  "objectives": [
+    {
+      "metric": "arrayReads",
+      "direction": "min",
+      "minImprovement": 1,
+      "maxRegression": 0,
+      "unit": "host-counted indexed input reads (work proxy)"
+    }
+  ],
+  "candidates": [
+    {
+      "id": "set-candidate",
+      "driver": {
+        "command": [
+          "node",
+          "{configDir}/driver.mjs",
+          "set"
+        ]
+      }
+    },
+    {
+      "id": "map-candidate",
+      "driver": {
+        "command": [
+          "node",
+          "{configDir}/driver.mjs",
+          "map"
+        ]
+      }
+    }
+  ],
+  "evaluator": {
+    "command": [
+      "node",
+      "{configDir}/driver.mjs"
+    ]
+  },
+  "integrator": {
+    "command": [
+      "node",
+      "{configDir}/driver.mjs"
+    ]
+  },
+  "budget": {
+    "rounds": 1,
+    "concurrency": 2,
+    "jobTimeoutMs": 15000,
+    "maxOutputBytes": 1048576,
+    "measurementRepeats": 3,
+    "maxSnapshotBytes": 1048576
+  }
+}

@@ -1,0 +1,196 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { BRIEF_SECTIONS, BRIEF_PROMPT_VERSION, briefInstructions, buildBriefPrompt, classifyHandoff, DEFAULT_CONTEXT_CONFIG, extractConstraints, isBrief, normalizeConfig, resolveForModel, shouldTrigger, validateBrief } from '../src/context/brief.mjs';
+import { harvestUserMessages, userTextOf } from '../src/context/harvest.mjs';
+import { createContextPolicy, loadContextConfig } from '../src/context/policy.mjs';
+
+const goodBrief = BRIEF_SECTIONS.map((s) => `## ${s}\n- x`).join('\n');
+
+test('normalizeConfig: defaults, overrides, triggers and validation', () => {
+  const { config, problems } = normalizeConfig({ budgetTokens: 60000, triggers: { budget: false }, modelOverrides: { 'a/b': { budgetTokens: 24000 } } });
+  assert.equal(config.budgetTokens, 60000);
+  assert.equal(config.keepRecentTokens, DEFAULT_CONTEXT_CONFIG.keepRecentTokens);
+  assert.deepEqual(config.triggers, { workflowRunCompleted: true, budget: false });
+  assert.deepEqual(config.modelOverrides, { 'a/b': { budgetTokens: 24000 } });
+  assert.deepEqual(problems, []);
+  const bad = normalizeConfig({ budgetTokens: -1, keepRecentTokens: 40000, briefMaxTokens: 10000, triggers: { budget: 'yes' }, modelOverrides: [] });
+  assert.ok(bad.problems.some((p) => p.includes('budgetTokens')));
+  assert.ok(bad.problems.some((p) => p.includes('re-triggers')));
+  assert.ok(bad.problems.some((p) => p.includes('triggers.budget')));
+  assert.ok(bad.problems.some((p) => p.includes('modelOverrides must be an object')));
+});
+
+test('resolveForModel: absolute budget bounded by the window, per-model override wins', () => {
+  const { config } = normalizeConfig({ modelOverrides: { 'claude-bridge/claude-fable-5-1': { budgetTokens: 60000 } } });
+  const big = resolveForModel(config, 'claude-bridge/claude-fable-5-1', 1000000);
+  assert.equal(big.budgetTokens, 60000);
+  assert.equal(big.budgetLimitedByWindow, false);
+  const dflt = resolveForModel(config, 'openai-codex/gpt-6.1-sol', 272000);
+  assert.equal(dflt.budgetTokens, 48000);
+  const small = resolveForModel(config, 'x/tiny', 32000, 16384);
+  assert.equal(small.budgetTokens, 32000 - 16384);
+  assert.equal(small.budgetLimitedByWindow, true);
+});
+
+test('shouldTrigger: over budget, with the consecutive guard', () => {
+  const base = { budgetTokens: 48000, minNewTokensBetweenCompactions: 8000 };
+  assert.equal(shouldTrigger({ ...base, tokens: 40000 }).trigger, false);
+  assert.equal(shouldTrigger({ ...base, tokens: 50000 }).trigger, true);
+  const held = shouldTrigger({ ...base, tokens: 50000, tokensAtLastCompaction: 45000 });
+  assert.equal(held.trigger, false);
+  assert.equal(held.reason, 'too-soon-after-compaction');
+  assert.equal(shouldTrigger({ ...base, tokens: 54000, tokensAtLastCompaction: 45000 }).trigger, true);
+});
+
+test('brief prompt v3: standing constraints only, exact quotes, handoff kinds', () => {
+  assert.equal(BRIEF_PROMPT_VERSION, 3);
+  const withBrief = briefInstructions({ briefMaxTokens: 4000, handoff: { kind: 'brief', text: goodBrief } });
+  assert.match(withBrief, /not a summary of what happened/);
+  assert.match(withBrief, /STANDING instructions/);
+  assert.match(withBrief, /NOT constraints: a bare go-ahead or retry/);
+  assert.match(withBrief, /Copy each constraint sentence EXACTLY as the user wrote it/);
+  assert.match(withBrief, /Instruction files such as AGENTS.md are pointers, not user constraints/);
+  assert.match(withBrief, /stays, unchanged, unless a later user message explicitly withdraws it/);
+  assert.match(withBrief, /about 2800 words/);
+  for (const s of BRIEF_SECTIONS) assert.ok(withBrief.includes(`## ${s}`), s);
+
+  const withSummary = briefInstructions({ briefMaxTokens: 4000, handoff: { kind: 'summary', text: 'old' }, hasCandidates: true });
+  assert.match(withSummary, /is NOT a brief: its statements about user constraints are paraphrases/);
+  assert.match(withSummary, /- \(summary\) \[the summary's wording\]/);
+  assert.match(withSummary, /<user-messages>/);
+  assert.doesNotMatch(withSummary, /<previous-brief>/);
+});
+
+test('buildBriefPrompt: classifies the previous handoff and only attaches candidates at a transition', () => {
+  const cands = [{ timestamp: '2026-11-01T00:00:00Z', text: '품질 우선' }];
+  const fromSummary = buildBriefPrompt({ conversationText: 'hello', previousBrief: 'Pi narrative summary', candidates: cands, briefMaxTokens: 4000 });
+  assert.match(fromSummary, /<conversation>\nhello\n<\/conversation>/);
+  assert.match(fromSummary, /<previous-summary>\nPi narrative summary\n<\/previous-summary>/);
+  assert.match(fromSummary, /<user-messages[^>]*>\n\[2026-11-01T00:00:00Z\] 품질 우선\n<\/user-messages>/);
+
+  const fromBrief = buildBriefPrompt({ conversationText: 'hello', previousBrief: goodBrief, candidates: cands, briefMaxTokens: 4000 });
+  assert.match(fromBrief, /<previous-brief>/);
+  assert.doesNotMatch(fromBrief, /<user-messages/);
+
+  const fresh = buildBriefPrompt({ conversationText: 'hello', previousBrief: null, briefMaxTokens: 4000 });
+  assert.doesNotMatch(fresh, /<previous-/);
+  assert.match(fresh, /There is no previous handoff/);
+  assert.deepEqual(classifyHandoff('   '), { kind: 'none', text: null });
+  assert.equal(isBrief(goodBrief), true);
+  assert.equal(isBrief('## Task\n## State\n## User constraints'), false);
+});
+
+test('validateBrief and extractConstraints', () => {
+  assert.equal(validateBrief(goodBrief, { briefMaxTokens: 4000 }).ok, true);
+  const missing = validateBrief('## Task\n- x', { briefMaxTokens: 4000 });
+  assert.equal(missing.ok, false);
+  assert.ok(missing.problems.some((p) => p.includes('missing section: State')));
+  const huge = validateBrief(goodBrief + '\n' + 'y'.repeat(40000), { briefMaxTokens: 4000 });
+  assert.ok(huge.problems.some((p) => p.includes('above the 4000 cap')));
+  const brief = '## Task\n- "do x"\n\n## User constraints\n- "그렇게 진행해봐 너무 과도한 진행만 제한하고"\n- (summary) keep packages disabled\n- "품질 우선"\n\n## State\n- Now: y';
+  assert.deepEqual(extractConstraints(brief), ['그렇게 진행해봐 너무 과도한 진행만 제한하고', '품질 우선']);
+  assert.deepEqual(extractConstraints('no section'), []);
+});
+
+test('harvestUserMessages: user text only, excluded ids, injected wrappers skipped, bounded by dropping longest', () => {
+  const e = (id, role, content, ts = '2026-11-01T00:00:00Z') => ({ type: 'message', id, timestamp: ts, message: { role, content } });
+  const entries = [
+    e('a', 'user', [{ type: 'text', text: '  첫 번째 규칙\n두 줄  ' }]),
+    e('b', 'assistant', 'reply'),
+    e('c', 'user', '<system-reminder>injected</system-reminder>'),
+    e('d', 'user', 'x'.repeat(1000)),
+    e('e', 'user', 'in window'),
+    { type: 'compaction', id: 'f', summary: 's' },
+    e('g', 'user', [{ type: 'image', data: '...' }]),
+  ];
+  assert.equal(userTextOf(entries[0].message), '  첫 번째 규칙\n두 줄  ');
+  assert.equal(userTextOf(entries[1].message), null);
+  const h = harvestUserMessages(entries, { excludeIds: new Set(['e']), maxCharsPerMessage: 50, maxTotalTokens: 100000 });
+  assert.deepEqual(h.candidates.map((c) => c.id), ['a', 'd']);
+  assert.equal(h.candidates[0].text, '첫 번째 규칙 ⏎ 두 줄');
+  assert.equal(h.candidates[1].text.length, 51);
+  assert.equal(h.dropped, 0);
+  const bounded = harvestUserMessages(entries, { maxCharsPerMessage: 400, maxTotalTokens: 40 });
+  assert.deepEqual(bounded.candidates.map((c) => c.id), ['a', 'e']);
+  assert.equal(bounded.dropped, 1);
+  assert.equal(bounded.total, 3);
+});
+
+test('createContextPolicy: event trigger first, budget as safety net, guard applies to both', () => {
+  const { config } = normalizeConfig({ budgetTokens: 48000, minNewTokensBetweenCompactions: 8000 });
+  const p = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 200000 });
+  assert.equal(p.resolved.budgetTokens, 48000);
+  assert.deepEqual(p.onWorkflowRunCompleted({ tokens: 20000 }), { trigger: true, reason: 'workflow-run-completed' });
+  p.recordCompaction({ tokensAfter: 12000 });
+  assert.equal(p.state.compactions, 1);
+  assert.equal(p.state.lastReason, 'workflow-run-completed');
+  // 4K of new work since the event compaction: another event does not re-compact
+  assert.equal(p.onWorkflowRunCompleted({ tokens: 16000 }).reason, 'too-soon-after-compaction');
+  assert.equal(p.onTokens({ tokens: 30000 }).trigger, false);
+  assert.equal(p.onTokens({ tokens: 49000 }).trigger, true);
+  p.recordCompaction({ tokensAfter: 45000 });
+  assert.equal(p.onTokens({ tokens: 50000 }).reason, 'too-soon-after-compaction');
+  assert.equal(p.onTokens({ tokens: 53000 }).trigger, true);
+  assert.equal(p.state.lastReason, 'over-budget');
+  // window change re-resolves the budget
+  p.setModel('x/tiny', 32000);
+  assert.equal(p.resolved.budgetTokens, 32000 - 16384);
+  // disabled triggers
+  const off = createContextPolicy(normalizeConfig({ triggers: { workflowRunCompleted: false, budget: false } }).config);
+  assert.equal(off.onWorkflowRunCompleted({ tokens: 1 }).reason, 'event-trigger-disabled');
+  assert.equal(off.onTokens({ tokens: 1e6 }).reason, 'budget-trigger-disabled');
+});
+
+test('loadContextConfig: project file wins over user file, invalid JSON reported, defaults otherwise', () => {
+  const files = {
+    'P/.pi/bias-workflow.json': JSON.stringify({ context: { budgetTokens: 60000 } }),
+    'H/.pi/agent/bias-workflow.json': JSON.stringify({ context: { budgetTokens: 30000 } }),
+  };
+  const norm = (f) => f.replace(/\\/g, '/');
+  const io = { readFile: (f) => files[norm(f)], exists: (f) => norm(f) in files };
+  const both = loadContextConfig({ projectDir: 'P', homeDir: 'H', ...io });
+  assert.equal(both.config.budgetTokens, 60000);
+  assert.equal(both.source.scope, 'project');
+  const userOnly = loadContextConfig({ projectDir: 'Q', homeDir: 'H', ...io });
+  assert.equal(userOnly.config.budgetTokens, 30000);
+  assert.equal(userOnly.source.scope, 'user');
+  const none = loadContextConfig({ projectDir: 'Q', homeDir: 'Z', ...io });
+  assert.equal(none.config.budgetTokens, 48000);
+  assert.equal(none.source, null);
+  files['P/.pi/bias-workflow.json'] = '{bad';
+  const broken = loadContextConfig({ projectDir: 'P', homeDir: 'H', ...io });
+  assert.equal(broken.config.budgetTokens, 30000);
+  assert.ok(broken.problems[0].includes('bias-workflow.json'));
+});
+
+import { prepareBriefRequest, acceptBrief, estimateAfterCompaction, modelKeyOf } from '../src/context/hook.mjs';
+test('hook: transition harvests user messages outside the window; brief handoff carries no candidates; acceptance validates structure', () => {
+  const { config } = normalizeConfig({});
+  const resolved = resolveForModel(config, 'p/m', 200000);
+  const msg = (role, text, ts) => ({ role, content: [{ type: 'text', text }], timestamp: ts });
+  const old = msg('user', '품질 우선으로 해', 1000), mid = msg('assistant', 'ok', 2000), recent = msg('user', '다음 단계 진행', 3000);
+  const branchEntries = [
+    { type: 'message', id: 'a', timestamp: '1970-01-01T00:00:01.000Z', message: old },
+    { type: 'message', id: 'b', timestamp: '1970-01-01T00:00:02.000Z', message: mid },
+    { type: 'message', id: 'c', timestamp: '1970-01-01T00:00:03.000Z', message: recent },
+  ];
+  const preparation = { messagesToSummarize: [recent], turnPrefixMessages: [], previousSummary: 'Pi narrative summary', tokensBefore: 50000, firstKeptEntryId: 'c' };
+  const req = prepareBriefRequest({ preparation, branchEntries, resolved });
+  assert.equal(req.handoff.kind, 'summary');
+  assert.deepEqual(req.candidates.map((c) => c.id), ['a']);
+  assert.equal(req.harvest.total, 1);
+  const prompt = req.build('conversation text');
+  assert.match(prompt, /<previous-summary>/); assert.match(prompt, /품질 우선으로 해/);
+  const briefText = ['Task', 'User constraints', 'State', 'Plan and completion criteria', 'Open decisions', 'Pointers'].map((s) => `## ${s}\n- x`).join('\n');
+  const fromBrief = prepareBriefRequest({ preparation: { ...preparation, previousSummary: briefText }, branchEntries, resolved });
+  assert.equal(fromBrief.handoff.kind, 'brief'); assert.deepEqual(fromBrief.candidates, []); assert.equal(fromBrief.harvest, null);
+  assert.equal(acceptBrief(briefText, resolved).ok, true);
+  assert.equal(acceptBrief('', resolved).ok, false);
+  assert.equal(acceptBrief('## Task only', resolved).ok, false);
+  assert.equal(estimateAfterCompaction('x'.repeat(4000), resolved), 9000 + 1000 + resolved.keepRecentTokens);
+  assert.equal(modelKeyOf({ provider: 'claude-bridge', id: 'claude-fable-5-1' }), 'claude-bridge/claude-fable-5-1');
+  assert.equal(modelKeyOf(undefined), null);
+  const withBriefModel = normalizeConfig({ briefModel: 'openai-codex/gpt-6.1-sol' });
+  assert.equal(withBriefModel.config.briefModel, 'openai-codex/gpt-6.1-sol');
+  assert.ok(normalizeConfig({ briefModel: 'nope' }).problems.some((p) => p.includes('briefModel')));
+});

@@ -1,27 +1,25 @@
 {
-  "name": "bias-workflow",
+  "name": "bias-workflow-v2",
   "version": "0.1.0",
-  "description": "A contract-first coding workflow for Pi",
   "private": true,
-  "keywords": [
-    "pi-package",
-    "pi",
-    "skill",
-    "workflow"
-  ],
-  "files": [
-    "skills",
-    "README.md"
-  ],
+  "type": "module",
+  "description": "Intent-bound evolving specifications, parallel implementations, evidence-gated adoption, and brief-style context compaction for Pi",
+  "keywords": ["pi-package", "pi", "extension", "workflow", "context"],
+  "files": ["extensions", "src", "README.md"],
   "pi": {
-    "skills": [
-      "./skills"
-    ]
-  },
-  "scripts": {
-    "check": "npm pack --dry-run"
+    "extensions": ["./extensions/index.ts"]
   },
   "engines": {
     "node": ">=22.19.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.6.0",
+    "@earendil-works/pi-ai": ">=1.6.0"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.mjs",
+    "demo": "node src/cli.mjs demo",
+    "typecheck": "tsc -p tsconfig.json",
+    "check": "node --check src/cli.mjs && node --check src/workflow.mjs && node --check src/pi-driver.mjs"
   }
 }

@@ -1,0 +1,194 @@
+/**
+ * bias-workflow extension entry (v2).
+ *
+ * 1. Context policy: replaces Pi's accumulating compaction summary with a brief for the next unit
+ *    of work (src/context/brief.mjs, prompt v3), triggered primarily when a workflow run completes and
+ *    otherwise by an absolute token budget (default 48K, per-model overrides, consecutive-compaction
+ *    guard). On any failure the handler returns nothing and Pi's default compaction runs.
+ * 2. Workflow launch: `/bias-workflow run <config.json> [--output <dir>]` validates the config, shows
+ *    the agreement summary (intent, constraints, requirements, checks, objectives, budget,
+ *    verification, models), asks for confirmation, then runs the engine detached. Completion posts the
+ *    bounded summary (with `mainToVerify`) into the session and requests the brief compaction.
+ *
+ * Package on/off is the only switch: there is no `enabled` flag. Config: <project>/.pi/bias-workflow.json
+ * then ~/.pi/agent/bias-workflow.json, key `context` (see src/context/policy.mjs).
+ */
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { uuidv7 } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { convertToLlm, serializeConversation } from "@earendil-works/pi-coding-agent";
+// Engine modules are plain ESM .mjs (tested without Pi); the extension is glue only.
+import { loadContextConfig, createContextPolicy } from "../src/context/policy.mjs";
+import { prepareBriefRequest, acceptBrief, estimateAfterCompaction, modelKeyOf } from "../src/context/hook.mjs";
+import { validateConfig } from "../src/contracts.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const CLI = path.join(HERE, "..", "src", "cli.mjs");
+const ENTRY = "bias-workflow-context";
+const RESULT = "bias-workflow-result";
+
+type Policy = ReturnType<typeof createContextPolicy>;
+// Shape of a validated workflow config as far as the agreement summary needs it (contracts.mjs is JS).
+type WorkflowConfig = {
+  spec: { core: { intent: string; constraints: string[]; requirements: { id: string }[] }; details: { id: string }[] };
+  checks: { id: string; covers: string[] }[];
+  objectives: { metric: string; direction: string; minImprovement: number; maxRegression: number }[];
+  candidates: { id: string; driver: { command: string[] } }[];
+  evaluator: { command: string[] };
+  budget: { rounds: number; concurrency: number; jobTimeoutMs: number; measurementRepeats: number };
+  verification?: Record<string, unknown>;
+};
+type Launch = { id: string; configFile: string; output: string; pid: number | null; startedAt: string; status: "running" | "completed" | "failed"; exitCode: number | null };
+
+export default function biasWorkflow(pi: ExtensionAPI): void {
+  let policy: Policy | null = null;
+  let configProblems: string[] = [];
+  let pendingEventCompaction = false;
+  const launches = new Map<string, Launch>();
+
+  function ensurePolicy(ctx: ExtensionContext): Policy {
+    const loaded = loadContextConfig({ projectDir: ctx.cwd, homeDir: os.homedir() });
+    configProblems = loaded.problems;
+    const settings = pi.getSettings() as { compaction?: { reserveTokens?: number } };
+    const reserve = settings.compaction?.reserveTokens ?? 16384;
+    const model = ctx.model;
+    if (!policy) policy = createContextPolicy(loaded.config, { modelKey: modelKeyOf(model), contextWindow: model?.contextWindow ?? Infinity, reserveTokens: reserve });
+    else policy.setModel(modelKeyOf(model), model?.contextWindow ?? Infinity);
+    return policy;
+  }
+
+  pi.on("session_start", (_event, ctx) => {
+    policy = null;
+    const p = ensurePolicy(ctx);
+    // Restore the guard's reference point from the last recorded compaction on this session.
+    for (const entry of ctx.sessionManager.getEntries()) {
+      if (entry.type === "custom" && entry.customType === ENTRY) {
+        const data = entry.data as { tokensAfter?: number; reason?: string } | undefined;
+        if (data && Number.isFinite(data.tokensAfter)) p.recordCompaction({ tokensAfter: data.tokensAfter as number, reason: data.reason ?? "restored" });
+      }
+    }
+    if (configProblems.length && ctx.hasUI) ctx.ui.notify(`bias-workflow context config: ${configProblems.join("; ")}`, "warning");
+  });
+
+  // Brief-style compaction. Returning undefined falls back to Pi's default summary.
+  pi.on("session_before_compact", async (event, ctx) => {
+    const p = ensurePolicy(ctx);
+    const resolved = p.resolved;
+    const model = resolved.briefModel ? ctx.modelRegistry.find(resolved.briefModel.split("/")[0]!, resolved.briefModel.slice(resolved.briefModel.indexOf("/") + 1)) : ctx.model;
+    if (!model) { if (ctx.hasUI) ctx.ui.notify("bias-workflow: no model for the brief; default compaction", "warning"); return; }
+    const { preparation, branchEntries, signal } = event;
+    const request = prepareBriefRequest({ preparation, branchEntries, resolved });
+    const prompt = request.build(serializeConversation(convertToLlm(request.messages)));
+    try {
+      const response = await ctx.modelRegistry.complete(model, { messages: [{ role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() }] }, { maxTokens: resolved.briefMaxTokens * 2, signal, cacheRetention: "none", sessionId: uuidv7() });
+      const text = response.content.filter((c): c is { type: "text"; text: string } => c.type === "text").map((c) => c.text).join("\n");
+      const accepted = acceptBrief(text, resolved);
+      if (!accepted.ok) { if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief rejected (${accepted.problems.join("; ")}); default compaction`, "warning"); return; }
+      pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, harvest: request.harvest, briefTokens: accepted.tokens, tokensBefore: preparation.tokensBefore, reason: event.reason, model: modelKeyOf(model), tokensAfter: estimateAfterCompaction(accepted.brief!, resolved) });
+      return { compaction: { summary: accepted.brief!, firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore, usage: response.usage } };
+    } catch (error) {
+      if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief failed (${error instanceof Error ? error.message : String(error)}); default compaction`, "warning");
+      return;
+    }
+  });
+
+  pi.on("session_compact", (event, ctx) => {
+    const p = ensurePolicy(ctx);
+    const reason = pendingEventCompaction ? "workflow-run-completed" : event.reason === "manual" ? "manual" : "over-budget";
+    pendingEventCompaction = false;
+    p.recordCompaction({ tokensAfter: estimateAfterCompaction(event.compactionEntry.summary, p.resolved), reason });
+    if (!event.fromExtension) pi.appendEntry(ENTRY, { kind: "default-summary", reason, tokensAfter: p.state.tokensAtLastCompaction });
+  });
+
+  // Budget safety net, and the deferred event trigger when a run finished while the agent was busy.
+  pi.on("agent_settled", (_event, ctx) => {
+    if (!ctx.isIdle()) return;
+    const p = ensurePolicy(ctx);
+    const usage = ctx.getContextUsage();
+    const tokens = usage?.tokens ?? null;
+    if (pendingEventCompaction) {
+      const d = p.onWorkflowRunCompleted({ tokens: tokens ?? Infinity });
+      if (d.trigger) { ctx.compact(); return; }
+      pendingEventCompaction = false;
+    }
+    if (tokens === null) return;
+    const decision = p.onTokens({ tokens });
+    if (decision.trigger) ctx.compact();
+  });
+
+  function agreementText(configFile: string, config: WorkflowConfig, output: string): string {
+    const spec = config.spec;
+    const models = [...config.candidates.map((c) => `${c.id}: ${c.driver.command.join(" ")}`), `evaluator: ${config.evaluator.command.join(" ")}`];
+    const v = config.verification ?? {};
+    return [
+      `Config: ${configFile}`, `Output: ${output}`, "",
+      `Intent: ${spec.core.intent}`,
+      `Constraints (${spec.core.constraints.length}): ${spec.core.constraints.join(" | ") || "(none)"}`,
+      `Requirements (${spec.core.requirements.length}): ${spec.core.requirements.map((r) => r.id).join(", ")}`,
+      `Details (${spec.details.length}): ${spec.details.map((r) => r.id).join(", ") || "(none)"}`,
+      `Checks: ${config.checks.map((c) => `${c.id} covers ${c.covers.join("+")}`).join("; ")}`,
+      `Objectives: ${config.objectives.map((o) => `${o.metric} ${o.direction} (min +${o.minImprovement}, max regression ${o.maxRegression})`).join("; ")}`,
+      `Budget: rounds ${config.budget.rounds}, concurrency ${config.budget.concurrency}, job timeout ${config.budget.jobTimeoutMs} ms, repeats ${config.budget.measurementRepeats}`,
+      `Verification: ${Object.entries(v).map(([k, val]) => `${k}=${JSON.stringify(val)}`).join(", ") || "defaults"}`,
+      `Roles: ${models.join("; ")}`, "",
+      "Completion: the run ends with artifactVerdict pass/fail/unknown; nothing is applied to the source. The main session verifies summary.mainToVerify itself.",
+    ].join("\n");
+  }
+
+  async function launch(configArg: string, outputArg: string | undefined, yes: boolean, ctx: ExtensionContext & { ui: ExtensionContext["ui"] }): Promise<string> {
+    const configFile = path.resolve(ctx.cwd, configArg);
+    if (!existsSync(configFile)) return `bias-workflow: config not found: ${configFile}`;
+    let config: WorkflowConfig;
+    try { config = validateConfig(JSON.parse(readFileSync(configFile, "utf8"))) as WorkflowConfig; } catch (error) { return `bias-workflow: invalid config: ${error instanceof Error ? error.message : String(error)}`; }
+    const id = uuidv7();
+    const output = path.resolve(ctx.cwd, outputArg ?? path.join(os.tmpdir(), `bias-workflow-${id}`));
+    const agreement = agreementText(configFile, config, output);
+    if (!yes) {
+      if (!ctx.hasUI) return "bias-workflow: launching requires confirmation; add --yes in headless mode after reading the agreement:\n" + agreement;
+      const ok = await ctx.ui.confirm("bias-workflow: launch this run?", agreement);
+      if (!ok) return "bias-workflow: launch declined";
+    }
+    const child = spawn(process.execPath, [CLI, "run", "--config", configFile, "--output", output], { cwd: ctx.cwd, detached: process.platform !== "win32", stdio: "ignore", windowsHide: true });
+    const record: Launch = { id, configFile, output, pid: child.pid ?? null, startedAt: new Date().toISOString(), status: "running", exitCode: null };
+    launches.set(id, record);
+    pi.appendEntry(RESULT, { kind: "launched", ...record, agreement });
+    child.on("exit", (code) => {
+      record.status = code === 0 ? "completed" : "failed"; record.exitCode = code;
+      let summary: unknown = null;
+      try { summary = JSON.parse(readFileSync(path.join(output, "summary.json"), "utf8")); } catch { /* engine blocked before writing a summary */ }
+      const text = summary ? `bias-workflow run ${id} finished (exit ${code}). Summary (bounded; evidence in ${output}/result.json):\n${JSON.stringify(summary, null, 2)}` : `bias-workflow run ${id} ended with exit ${code} and no summary.json; inspect ${output}/events.jsonl.`;
+      pi.sendMessage({ customType: RESULT, content: text, display: true, details: { id, output, exitCode: code, summary } }, { deliverAs: "followUp", triggerTurn: true });
+      // Unit of work changed: request the brief compaction (runs at the next idle point).
+      pendingEventCompaction = true;
+    });
+    child.unref();
+    return `bias-workflow: run ${id} started (pid ${record.pid ?? "?"}); output ${output}`;
+  }
+
+  pi.registerCommand("bias-workflow", {
+    description: "run <config.json> [--output <dir>] [--yes] | status",
+    handler: async (args, ctx) => {
+      const argv = (args ?? "").trim().split(/\s+/).filter(Boolean);
+      const sub = argv[0];
+      const opt = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
+      if (sub === "run" && argv[1]) {
+        const msg = await launch(argv[1], opt("--output"), argv.includes("--yes"), ctx);
+        ctx.ui.notify(msg, msg.startsWith("bias-workflow: run") ? "info" : "warning");
+        return;
+      }
+      if (sub === "status") {
+        const p = ensurePolicy(ctx);
+        const lines = [`context: budget ${p.resolved.budgetTokens} (window-limited: ${p.resolved.budgetLimitedByWindow}), compactions ${p.state.compactions}, last ${p.state.lastReason ?? "none"}, pending event ${pendingEventCompaction}`];
+        for (const l of launches.values()) lines.push(`run ${l.id}: ${l.status}${l.exitCode === null ? "" : ` (exit ${l.exitCode})`} → ${l.output}`);
+        if (configProblems.length) lines.push(`config problems: ${configProblems.join("; ")}`);
+        ctx.ui.notify(lines.join("\n"), "info");
+        return;
+      }
+      ctx.ui.notify("usage: /bias-workflow run <config.json> [--output <dir>] [--yes] | status", "info");
+    },
+  });
+}

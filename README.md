@@ -1,77 +1,161 @@
-# bias-workflow
+# Bias Workflow v2
 
-A methodology-centered harness for coding agents, currently delivered as a contract-first Pi skill.
+**의도 중심의 발전 가능한 명세 → 실제 병렬 구현 → 독립 검증·성능 비교 → 선택적 통합 → 재검증·채택**을 수행하는 독립 Node.js 워크플로다.
 
-## Four directions
+기존 workflow 코드·구조를 재사용하지 않았다. 기존 Pi 설정이나 비활성 확장을 변경·재활성화하지 않는다. 외부 npm 의존성 없이 Node **22.19 이상**에서 실행한다.
 
-1. **User intent and outcomes:** aim for results that satisfy the user's intent, not merely a passing specification.
-2. **Methodology-centered harness:** guide how the agent understands, specifies, plans, verifies, and solves a problem—not just which tools it calls.
-3. **Evidence-based specification and implementation improvement:** use observed results to revise the specification and plan where needed, then reimplement. Never weaken criteria to hide failures.
-4. **Maximum effective use of main-session context:** main owns judgment, continuity of intent/constraints/approval/open decisions/decisive evidence, user communication, and orchestration only. Workers perform substantive investigation, source/file reading, specification and plan drafts, implementation, testing, and detailed review from pre-approval onward. Main reads compact evidence-bearing reports and routes evidence follow-ups to workers, not repeated raw-source investigations. This is not simply minimizing total tokens or document length.
-
-These are the agreed directions, not four measured capabilities. The guidance authorizes in-scope delegation within existing permissions, tooling, and capabilities, without overriding higher-priority limits. It does not implement automatic context isolation or routing, and context, cost, and quality gains are not proven or measured. Evidence and permission rules remain operating rules, not a separate fifth direction. A skill is the current delivery form, not a requirement that the harness must always remain skill-only.
-
-## Workflow
-
-Move coding work through:
-
-```text
-request → concretization → specification → implementation plan → approval
-→ implementation → verification → specification feedback
-  → completion
-  → in-scope specification/plan revision → reimplementation → verification
-  → blocked
-```
-
-Concretization, specification, and planning remain distinct stages. Specification and plan are presented together for one explicit approval before any requested deliverable is changed; worker investigation before approval stays read-only except explicitly requested non-product planning artifacts.
-
-The central [main/worker contract](skills/bias-workflow/SKILL.md#mainworker-contract) defines concise assignments and evidence reports: goal, scope, exact targets/live references, constraints/approval state, evidence/validation, output location, and stop conditions. Worker is an assigned execution role, not a mandatory agent name. A child executes its assignment directly without default recursive delegation or reapproval of an already approved scope. Main may use coordination/report-reading tools, but does not take over substantive execution when a worker fails or is unavailable: disclose partial evidence, reassign within permissions, or report blocked/seek a decision. Preserve counterevidence, uncertainties, and failures; reports inform judgment but do not grant authority. Contradictory or incomplete evidence requires targeted worker verification.
-
-## Behavior
-
-- Keeps fully specified mechanical edits concise while preserving separate specification and plan labels before approval.
-- Asks one consequential clarification at a time when behavior, ownership, scope, or failure policy is unclear.
-- Defines observable acceptance criteria before proposing code changes.
-- Inspects live code before naming implementation files, symbols, ownership, and validation.
-- Requests one combined approval for the initial specification-plan pair and a bounded feedback/reimplementation loop.
-- Revises supported in-scope specification and plan items without per-iteration approval; changes beyond the approved goal, deliverable scope, explicit constraints, or permissions still require approval.
-- Separates implementation, verification, completion, staging, commit, and push states.
-- Evaluates the specification against observed results and applies necessary evidence-backed corrections before reimplementation, preserving effective criteria and unresolved evidence gaps.
-- Reviews relevant available feedback in later specifications and explains what is incorporated, deferred, or excluded without automatically changing user intent or approved criteria.
-
-## Specification feedback loop
-
-```text
-implementation + verification results
-→ specification feedback: preserve / discoveries / open questions / next changes
-→ complete if criteria are met and no required correction remains
-→ otherwise revise affected specification/plan items within approved boundaries
-→ reimplement and reverify while improvement and budget permit
-→ report blocked on stagnation, exhaustion, or an unresolved blocker
-```
-
-The agent follows at most **30 implementation/verification iterations, including the initial pass**, under the initial approval. Stop early on success; stop as blocked when a corrective pass shows no evidence-backed improvement, the budget is exhausted with required work remaining, or no justified in-scope next action is available. [Completion](skills/bias-workflow/references/completion.md) owns the exact counting and stop rules.
-
-Main retains feedback continuity and judges compact worker reports, while workers draft corrections and perform reimplementation/verification. Preserve each iteration's counterevidence, uncertainties, and failures; handoffs do not reset the budget. Feedback and compact per-iteration evidence, change reasons, and decisions live in the existing report; this package does not automatically persist them across sessions. Later specification work uses related feedback when available, not as permission to resume old work. There is no scoring threshold or requirement to invent an improvement: `변경 제안 없음` is valid. Implementation defects can be repaired without changing the specification. Current unmet criteria remain blockers, not deferred improvements or criteria to weaken to claim completion.
-
-This is a skill-guided same-request loop, not an automatic runtime scheduler or enforced iteration limit. It adds no separate user-choice handling system; existing scope and permission boundaries remain in force.
-
-This package does not add runtime gates, durable workflow state, UI, issue publishing, or automatic Git actions.
-
-## Install
+## 빠른 확인
 
 ```bash
-pi install /path/to/bias-workflow
-```
-
-Use it automatically for matching work or invoke it explicitly:
-
-```text
-/skill:bias-workflow
-```
-
-## Verify
-
-```bash
+cd v2
+npm test
 npm run check
+npm run demo
 ```
+
+데모는 실제로 서로 다른 두 Node 프로세스를 동시에 실행하여 별도 작업 사본을 수정한다. **모델 대신 결정적 구현 드라이버를 사용하므로 LLM의 설계 능력·품질이나 실제 제품의 속도 향상을 입증하지 않는다.** 비용이 드는 모델 호출은 없다.
+
+데모 작업은 입력을 변경하지 않으면서 정수의 중복을 제거하고 최초 등장 순서를 유지하는 함수다. 호스트의 Proxy가 배열 접근 횟수를 측정한다. 이 값은 **알고리즘 작업량 지표**이며 지연시간·처리량이 아니다.
+
+실행 증거는 새 임시 디렉터리에 보존된다. `TMPDIR`가 있으면 그 위치를 사용한다. 출력 위치를 직접 지정할 수도 있다.
+
+```bash
+node src/cli.mjs demo --output /existing/parent/new-run
+```
+
+`new-run`은 아직 없어야 하며 부모는 존재해야 한다. 기존 디렉터리를 재사용하거나 지우지 않는다.
+
+## 워크플로
+
+```text
+명세 vN + 고정 검사·성능 정책
+  ├─ 후보 A: 독립 작업 사본 / 별도 프로세스 / 자율 설계·구현
+  └─ 후보 B: 독립 작업 사본 / 별도 프로세스 / 자율 설계·구현
+                     ↓ 모든 시작된 프로세스 종료 확인
+현재 기준선·최초 기준선·후보별 공통 검사 및 독립 평가
+                     ↓
+필수 조건 PASS + 개선 최소폭 + 허용 퇴행 한도 → 기준 후보 선택
+                     ↓ 선택적 통합 드라이버가 있는 경우
+다른 PASS 후보의 변경 중 유익한 것만 통합
+                     ↓
+통합본을 다시 검사·평가 → 기준 후보보다 낫지 않으면 폐기 대신 미채택 보존
+                     ↓
+채택 사본 + 명세/코드 digest + 평가 근거 기록
+                     ↓ 다음 라운드가 남고 진화 드라이버가 있는 경우
+상세 명세 개선 제안 → 독립 명세 검토 → 명세 vN+1
+```
+
+- 후보 생성은 병렬이다. 성능 측정은 후보 구현이 끝난 뒤 **직렬**로 하여 후보 간 CPU 경쟁을 줄인다.
+- 최초 기준선도 현재 명세로 재평가한다. 직전 결과만 비교하여 작은 퇴행이 누적되는 것을 막는 기준선이다.
+- 더 나은 결과가 없으면 기존 사본을 유지한다. 변경이나 병합을 강제하지 않는다.
+- `pass / fail / unknown`을 구분한다. 근거 누락·버전 불일치·실행 실패를 PASS로 바꾸지 않는다.
+- **채택은 run 디렉터리 안의 결과 선택**이다. 사용자의 원본에 덮어쓰기, Git merge/commit/push, 배포를 하지 않는다.
+
+## 실제 Pi 모델 연결
+
+`examples/pi-workflow.json`은 로컬 데모 작업을 Pi 모델들로 실행하는 **편집용 템플릿**이다.
+
+1. `REPLACE_...` 모델 값을 실제 사용할 `provider/model[:thinking]`으로 교체한다.
+2. `V2_PI_CLI`에 설치된 Pi의 CLI JavaScript 파일 절대 경로를 지정한다.
+3. `checks`, `verifierFiles`, 실행 명령과 예산을 직접 확인한다.
+4. 새로운 출력 위치로 실행한다.
+
+```bash
+export V2_PI_CLI="/absolute/path/to/pi-coding-agent/dist/bundle/cli.js"
+node src/cli.mjs validate --config examples/pi-workflow.json
+node src/cli.mjs run --config examples/pi-workflow.json --output /existing/parent/new-model-run
+```
+
+PowerShell에서는 `$env:V2_PI_CLI = 'C:\...\dist\bundle\cli.js'`로 설정한다.
+
+**`validate`는 구조 검사만 한다.** 모델 이름의 유효성·인증·명령의 안전성·평가 기준의 타당성을 인증하지 않는다. `run`은 설정한 명령을 실행하고 모델 사용 비용이 발생할 수 있다. 선택한 코드·명세와 모델이 읽은 내용은 설정된 모델 공급자에게 전송될 수 있다.
+
+### Pi 어댑터의 동작
+
+- Pi 1.5.0의 JSON 이벤트 계약을 기준으로 작성했다.
+- 역할별 새 프로세스·새 세션을 사용한다. 다른 후보의 구현자 대화나 자기평가 보고서를 평가자에게 전달하지 않는다.
+- 구현·통합자는 기본 파일/셸 도구, 평가자는 읽기 도구만 선택한다. 명세 제안·검토는 도구 없이 전달된 자료로 수행한다.
+- 중첩 에이전트·MCP 도구는 활성화하지 않는다. 후보는 자신의 세션 안에서 설계·작업 분해를 한다.
+- 권한 확장을 끄지 않고, 자동 승인·새 인증 프로필·대체 실행기로 우회하지 않는다.
+- `agent_end`나 프로세스 exit 0만으로 성공 처리하지 않는다. `agent_settled`와 완전한 최종 응답을 확인한다.
+- 권한 거절·승인 필요·확장 오류·불완전한 JSON·timeout은 차단 사유다. 자동 재시도나 CLI fallback이 없다.
+
+**현재 검증 범위:** 로컬 프로세스 종단간 테스트 및 Pi 이벤트 파서/실행 인자 테스트. 초기 검증은 **49개 테스트 통과**이며 [검증 기록](docs/validation.md)에 증거와 한계를 남겼다. 실제 유료 Pi 모델 세션의 종단간 실행은 아직 검증하지 않았다.
+
+`maxOutputBytes`는 바깥 드라이버의 stdout/stderr 한도다. Pi 어댑터가 별도로 수집하는 내부 JSON 이벤트는 32 MiB 한도를 가지며, 전체 run 디스크 사용량의 hard cap은 아니다.
+
+## 설정의 핵심
+
+전체 실행 예: [`examples/local-demo/workflow.json`](examples/local-demo/workflow.json)
+
+| 설정 | 의미 |
+|---|---|
+| `source`, `files` | 원본 디렉터리와 복사할 파일/하위 디렉터리의 명시적 허용 목록 |
+| `spec.core` | 의도, 필수 요구, 제약. 자동 진화에서 변경 불가 |
+| `spec.details` | 코어 안에서 발전시킬 상세 요구. ID와 설명의 목록 |
+| `checks` | 호스트가 실행하는 신뢰된 검사 명령, 요구 매핑, 측정값, 검사 파일 pin |
+| `objectives` | 우선순위 순 성능 지표·단위·최소 개선폭·최대 허용 퇴행 |
+| `candidates` | 독립 구현 드라이버 2–16개 |
+| `evaluator` | 새 프로세스로 실행되는 결과 평가 드라이버 |
+| `integrator` | 선택 사항. 기준 후보와 다른 PASS 후보를 받아 선택적으로 통합 |
+| `evolver`, `specReviewer` | 둘을 함께 설정하면 다음 라운드용 상세 명세 제안·독립 검토 |
+| `budget` | 라운드, 후보 동시성, 작업 timeout, 출력량, 측정 반복, 사본 크기 한도 |
+
+모든 명령은 **argv 배열**이며 셸 문자열로 해석하지 않는다. 인자의 `{configDir}`, `{workspace}`, `{artifacts}`만 경로로 치환한다. 자격 증명을 인자나 설정에 넣지 않는다.
+
+원본을 쓰기 대상으로 주지 않는다. 검사 코드·fixture와 실행 설정은 원본 밖에 두고, `verifierFiles`에 검사에 중요한 코드·fixture를 모두 포함한다. 검사에서 import하는 의존 파일도 명시적으로 pin해야 한다.
+
+### 성능 정책
+
+`objectives`는 합산 점수가 아니라 **우선순위 순 비교**다.
+
+1. 모든 필수 검사와 독립 평가가 PASS여야 한다.
+2. 모든 지표가 현재 기준선 및 최초 기준선의 허용 퇴행 범위 안이어야 한다.
+3. 우선순위 순으로 의미 있는 개선/퇴행을 찾아 비교한다.
+4. 기준선이 요구를 위반하는 FAIL이면 요구를 만족하는 후보가 우선하되 성능 한도는 유지한다.
+5. 동등한 후보는 설정 순서로 결정한다. 이것은 품질 우열 주장이 아니다.
+
+`minImprovement`와 `maxRegression`은 **해당 지표 단위의 절대값**이다. 반복 측정의 원자료와 중앙값을 함께 보존한다. 통계적 유의성·환경 잡음 제거를 자동 보장하지 않으므로 실제 지연시간/처리량을 사용할 때 반복 수와 허용폭을 사전에 정해야 한다.
+
+## Pi 확장 (미등록)
+
+`extensions/index.ts`가 `pi.extensions`로 선언되어 있다. 역할 둘: (1) compaction을 "다음 작업의 브리프"로 대체(`src/context/`, 절대 예산 기본 48K, 모델별 덮어쓰기, 연속 compaction 금지, 워크플로 완료 시 최우선 트리거; 실패하면 Pi 기본 요약), (2) `/bias-workflow run <config.json> [--output <dir>] [--yes]`로 합의 요약 확인 후 엔진을 분리 실행하고 완료 시 `summary.json`을 세션에 전달. 설정은 `<project>/.pi/bias-workflow.json` → `~/.pi/agent/bias-workflow.json`의 `context` 키(`budgetTokens`, `keepRecentTokens`, `briefMaxTokens`, `minNewTokensBetweenCompactions`, `candidateMaxTokens`, `triggers{workflowRunCompleted,budget}`, `briefModel`, `modelOverrides{"provider/id":{budgetTokens,...}}`). 켜고 끄는 스위치는 패키지 등록 여부 하나다. 단독 확인은 별도 세션에서 `pi -e v2/extensions/index.ts`. 측정 근거는 `../v2/experiments/context-brief/results.md`.
+
+## 증거와 메인 컨텍스트
+
+```text
+run/
+  run.json                   실행 설정 digest, 검사 pin, 예산
+  config.json                실행 당시 설정 사본
+  inputs/                    pin된 설정·검사 코드·fixture 원본
+  specs/                     버전·부모 digest가 있는 명세
+  origin/                    최초 기준선 사본
+  round-N/                   후보·봉인 사본·통합본·라운드 결과
+  evaluations/eNNNN/         익명화된 평가 사본, 검사 원자료, 판정, verification.json(전사 재생·hygiene), replay-workspace/
+  jobs/NNNN/                 요청·stdout/stderr·프로세스·응답·종료 상태
+  accepted-N/                채택된 사본
+  adoption-N.json            명세/코드/평가의 연결
+  events.jsonl               순서 번호가 있는 fsync 이벤트 장부
+  result.json                상세 결과·실패·미확인·측정
+  summary.json               최대 16 KiB의 전달 요약
+```
+
+`summary.json`의 `mainToVerify`는 선택된 결과에 대해 평가자가 확정하지 못한 요구(unknown), `certain`이 아닌 관측(`file:line`과 severity), 검증 층 경고를 모은 목록이다. 메인 세션은 이 목록을 직접 실행·확인한다(하네스는 필터일 뿐 최종 판단을 대신하지 않는다). 검증 층 설정은 `verification` 키(프로토콜 문서 3a).
+
+메인 세션에는 우선 `summary.json`만 전달하고 필요한 근거만 추가 조회한다. 요약에서 잘린 내용은 개수와 `truncated` 표시를 남긴다. **요약 크기 제한이 실제 모델 컨텍스트 절감 효과를 입증하지는 않는다.** 메인 컨텍스트 토큰은 미측정(null)으로 남긴다.
+
+Pi 사용량은 `message_end`의 공급자 보고 값이며 compaction·다른 세션의 비용을 포함하지 않는다. 일반 드라이버 사용량이 없으면 0이 아니라 null이다. 시간/출력/라운드 한도는 있지만 **전체 비용·토큰의 실시간 hard cap은 없다.**
+
+## 안전 경계와 현재 범위
+
+- 작업 사본과 프로세스 분리는 **보안 샌드박스가 아니다**. 드라이버·검사·후보 코드가 같은 OS 계정 권한으로 실행된다. 비신뢰 코드에는 컨테이너/VM 등 별도 실행 경계가 필요하다.
+- 기본 읽기 도구만 주는 것과 OS 파일 접근을 강제하는 것은 다르다. 평가 사본의 전후 digest 검사로 변경을 탐지하지만 모든 악의적 부작용을 막지는 않는다.
+- 링크/junction, `.git`, `.pi`, `.agents`, `.claude`, `AGENTS.md`/`AGENTS.override.md`/`CLAUDE.md`, `.env*`, 일부 자격 증명 파일, `node_modules`는 사본에 허용하지 않는다. 후보가 만든 제어 파일이 평가자의 시스템 지시로 자동 로드되는 것을 피하기 위해서다. 필요한 프로젝트 규칙은 운영자가 core 제약에 옮겨야 한다. 이것이 모든 비밀 파일을 탐지한다는 뜻은 아니다. 허용 목록을 검토해야 한다.
+- 최초 버전은 측정 가능한 기준선·명시적 소스 목록·준비된 외부 검사 환경을 필요로 한다. 빈 프로젝트에서의 초기 명세/코드 생성은 아직 제공하지 않는다. 의존성 설치·빌드 환경 조성·컨테이너 생성·worktree 관리·재개/자동 복구는 제공하지 않는다. 검사/빌드는 입력 사본을 변경하지 말고 출력은 `{artifacts}` 등 별도 위치에 둬야 한다.
+- 상세 요구는 독립 평가 대상에 추가된다. 새 검사 명령·성능 정책·권한을 자동 생성하여 실행하지 않는다. 필요하면 운영자가 설정을 수정해 새 run을 시작한다.
+- 명세 진화의 의미적 적합성은 모델/드라이버 검토이며 형식 검증만으로 참을 증명하지 않는다.
+- 누적 퇴행 비교의 최초 기준선은 **같은 run의 origin**이다. 다른 run까지 이어지는 계보·재개는 아직 없다.
+- 실패 시 시작된 형제 작업을 회수한 뒤 차단 상태와 증거를 남긴다. 이전 채택 기록은 보존하지만 실패한 run 전체를 성공으로 보고하지 않는다.
+- 사용자의 원본 적용, Git 작업, 실제 모델 실행은 이번 구현의 로컬 테스트에서 수행하지 않았다.
+
+더 자세한 계약: [설계](docs/design.md) · [드라이버 프로토콜](docs/protocol.md)
