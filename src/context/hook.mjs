@@ -1,13 +1,11 @@
 // Glue between Pi's `session_before_compact` preparation and the brief module. Pure: the extension
 // supplies the preparation, the branch entries and the model call; this file decides what to ask
 // and whether to accept the answer.
-import { buildBriefPrompt, classifyHandoff, estimateTokensFromText, validateBrief } from './brief.mjs';
+import { buildBriefPrompt, classifyHandoff, validateBrief } from './brief.mjs';
 import { harvestUserMessages } from './harvest.mjs';
 
-// Only for the provisional post-compaction estimate (replaced by the first real measurement). A bare
-// session measured ~9K; behind a provider that wraps the prompt and tools it was 30-50K.
-export const PREFIX_TOKENS_ESTIMATE = 9000;
-// Pi's default for `compaction.keepRecentTokens` (docs/settings.md); the host passes the live value.
+// Pi's default for `compaction.keepRecentTokens` (docs/settings.md). Pi refuses to compact when
+// everything since the last compaction fits in it, so the event trigger uses it as a floor.
 export const PI_KEEP_RECENT_TOKENS_DEFAULT = 20000;
 
 export const modelKeyOf = (model) => (model ? `${model.provider}/${model.id}` : null);
@@ -66,13 +64,6 @@ export function acceptBrief(text, resolved) {
   if (!trimmed) return { ok: false, problems: ['empty brief'], brief: null, tokens: 0 };
   const check = validateBrief(trimmed, { briefMaxTokens: resolved.briefMaxTokens });
   return { ok: check.ok, problems: check.problems, brief: check.ok ? trimmed : null, tokens: check.tokens };
-}
-
-// Context size right after a compaction, for the consecutive-compaction guard (Pi reports null
-// until the next assistant response). `keepRecentTokens` is Pi's setting: what it left uncompacted
-// (0 when the hook kept nothing).
-export function estimateAfterCompaction(briefText, keepRecentTokens = PI_KEEP_RECENT_TOKENS_DEFAULT, prefixTokens = PREFIX_TOKENS_ESTIMATE) {
-  return prefixTokens + estimateTokensFromText(briefText) + keepRecentTokens;
 }
 
 // Provider-counted size of a request: everything the model read. Excludes the response.

@@ -26,7 +26,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { convertToLlm, serializeConversation } from "@earendil-works/pi-coding-agent";
 // Engine modules are plain ESM .mjs (tested without Pi); the extension is glue only.
 import { loadContextConfig, createContextPolicy } from "../src/context/policy.mjs";
-import { prepareBriefRequest, acceptBrief, estimateAfterCompaction, modelKeyOf, promptTokensOf, userMessageText, PI_KEEP_RECENT_TOKENS_DEFAULT } from "../src/context/hook.mjs";
+import { prepareBriefRequest, acceptBrief, modelKeyOf, promptTokensOf, userMessageText, PI_KEEP_RECENT_TOKENS_DEFAULT } from "../src/context/hook.mjs";
 import { estimateTokensFromText } from "../src/context/brief.mjs";
 import { validateConfig } from "../src/contracts.mjs";
 
@@ -52,7 +52,6 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
   let policy: Policy | null = null;
   let configProblems: string[] = [];
   let pendingEventCompaction = false;
-  let lastBriefKeptRecent = true; // whether the last brief we returned carried Pi's recent messages
   const launches = new Map<string, Launch>();
 
   function ensurePolicy(ctx: ExtensionContext): Policy {
@@ -66,7 +65,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     return policy;
   }
 
-  // Pi decides what a compaction keeps; the estimate of the post-compaction size reads that setting.
+  // Pi's keep-recent setting: Pi refuses to compact below it, so the event trigger treats it as a floor.
   function keepRecentTokens(): number {
     const settings = pi.getSettings() as { compaction?: { keepRecentTokens?: number } };
     return settings.compaction?.keepRecentTokens ?? PI_KEEP_RECENT_TOKENS_DEFAULT;
@@ -76,15 +75,15 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     policy = null;
     lastUserText = "";
     const p = ensurePolicy(ctx);
-    // Restore the reference point from this session's records: the last compaction (estimate), the
-    // last measured baseline after it, and the last measured size so growth since then is carried.
+    // Restore the reference point from this session's records: the last compaction, the last
+    // measured baseline after it, and the last measured size so growth since then is carried.
     let lastTokens: number | null = null;
     let restoredBaseline: number | null = null;
     for (const entry of ctx.sessionManager.getEntries()) {
-      if (entry.type === "custom" && entry.customType === ENTRY) {
-        const data = entry.data as { kind?: string; tokensAfter?: number; tokens?: number; reason?: string } | undefined;
-        if (data && Number.isFinite(data.tokensAfter)) { p.recordCompaction({ tokensAfter: data.tokensAfter as number, reason: data.reason ?? "restored" }); restoredBaseline = null; lastTokens = null; }
-        else if (data?.kind === "baseline" && Number.isFinite(data.tokens)) { restoredBaseline = data.tokens as number; lastTokens = null; }
+      if (entry.type === "compaction") { p.recordCompaction({ reason: "restored" }); restoredBaseline = null; lastTokens = null; }
+      else if (entry.type === "custom" && entry.customType === ENTRY) {
+        const data = entry.data as { kind?: string; tokens?: number } | undefined;
+        if (data?.kind === "baseline" && Number.isFinite(data.tokens)) { restoredBaseline = data.tokens as number; lastTokens = null; }
       } else if (entry.type === "message" && entry.message.role === "assistant") {
         const u = (entry.message as { usage?: { input: number; output: number; cacheRead: number; cacheWrite: number } }).usage;
         if (u) lastTokens = u.input + u.output + u.cacheRead + u.cacheWrite;
@@ -132,8 +131,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
       const text = response.content.filter((c): c is { type: "text"; text: string } => c.type === "text").map((c) => c.text).join("\n");
       const accepted = acceptBrief(text, resolved);
       if (!accepted.ok) { diag({ problem: "brief rejected", problems: accepted.problems, stopReason: response.stopReason, textChars: text.length, head: text.slice(0, 300) }); if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief rejected (${accepted.problems.join("; ")}); default compaction`, "warning"); return; }
-      pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, harvest: request.harvest, keptRecent: keep, keptMessagesBriefed: request.keptMessages, briefTokens: accepted.tokens, tokensBefore: preparation.tokensBefore, reason: event.reason, model: modelKeyOf(model), tokensAfter: estimateAfterCompaction(accepted.brief!, keep ? keepRecentTokens() : 0) });
-      lastBriefKeptRecent = keep;
+      pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, harvest: request.harvest, keptRecent: keep, keptMessagesBriefed: request.keptMessages, briefTokens: accepted.tokens, tokensBefore: preparation.tokensBefore, reason: event.reason, model: modelKeyOf(model) });
       // Pi records the id as given; null makes a compaction that keeps no preceding entries (typed as string, documented as nullable).
       return { compaction: { summary: accepted.brief!, firstKeptEntryId: request.firstKeptEntryId as unknown as string, tokensBefore: preparation.tokensBefore, usage: response.usage } };
     } catch (error) {
@@ -147,11 +145,8 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     const p = ensurePolicy(ctx);
     const reason = pendingEventCompaction ? "workflow-run-completed" : event.reason === "manual" ? "manual" : "over-budget";
     pendingEventCompaction = false;
-    // A default (fallback) summary always uses Pi's cut; only our brief may have kept nothing.
-    const kept = event.fromExtension && !lastBriefKeptRecent ? 0 : keepRecentTokens();
-    lastBriefKeptRecent = true;
-    p.recordCompaction({ tokensAfter: estimateAfterCompaction(event.compactionEntry.summary, kept), reason });
-    if (!event.fromExtension) pi.appendEntry(ENTRY, { kind: "default-summary", reason, tokensAfter: p.state.baseline });
+    p.recordCompaction({ reason });
+    if (!event.fromExtension) pi.appendEntry(ENTRY, { kind: "default-summary", reason });
   });
 
   // A compaction that failed or had nothing to compact (small session) consumes the pending event;

@@ -47,9 +47,10 @@ export function loadContextConfig({ projectDir, homeDir, readFile = (f) => readF
 export function createContextPolicy(config, { modelKey = null, contextWindow = Infinity, reserveTokens = 16384, floorTokens = 0 } = {}) {
   let resolved = resolveForModel(config, modelKey, contextWindow, reserveTokens);
   // `baseline` is the provider-measured context size the budget is counted from: prefix + brief +
-  // the recent messages Pi kept, i.e. the state right after the last compaction. It is provisional
-  // (an estimate, or stale) right after a compaction, at session start and after a model switch,
-  // because the fixed prefix differs per provider and Pi cannot measure until the next model response.
+  // the recent messages Pi kept, i.e. the state right after the last compaction. It is unknown
+  // (null) right after a compaction and provisional (stale) at session start and after a model
+  // switch, because the fixed prefix differs per provider and Pi cannot measure until the next
+  // model response; no decision uses the baseline until it has been measured.
   // The preferred measurement is the first response's prompt size minus the user message that
   // triggered it (`onFirstResponse`); the first end-of-turn measurement is the fallback. Growth =
   // tokens - baseline is then content added since the compaction, whatever the prefix is.
@@ -124,7 +125,7 @@ export function createContextPolicy(config, { modelKey = null, contextWindow = I
       // A run that finished before any model turn since the last compaction has nothing new to brief.
       const nothingSinceCompaction = state.compactions > 0 && !state.measuredSinceCompaction;
       const justCalibrated = calibrate(tokens);
-      if (nothingSinceCompaction || (!justCalibrated && guard(tokens))) return { trigger: false, reason: 'too-soon-after-compaction', newTokens: tokens - state.baseline };
+      if (nothingSinceCompaction || (!justCalibrated && guard(tokens))) return { trigger: false, reason: 'too-soon-after-compaction', newTokens: state.baseline === null ? null : tokens - state.baseline };
       state.pendingEvent = 'workflow-run-completed';
       return { trigger: true, reason: 'workflow-run-completed' };
     },
@@ -136,11 +137,12 @@ export function createContextPolicy(config, { modelKey = null, contextWindow = I
       return shouldTrigger({ tokens, baseline: state.baseline, budgetTokens: resolved.budgetTokens, windowCeiling: resolved.windowCeiling });
     },
 
-    // Record a completed compaction and the (estimated) context size it left behind.
-    recordCompaction({ tokensAfter, reason = state.pendingEvent ?? 'over-budget' }) {
-      state.baseline = Number.isFinite(tokensAfter) ? tokensAfter : 0;
+    // Record a completed compaction. The size it left behind is unknown until the next response
+    // measures it (`onFirstResponse`, or the end-of-turn fallback).
+    recordCompaction({ reason = state.pendingEvent ?? 'over-budget' } = {}) {
+      state.baseline = null;
       state.baselineProvisional = true;
-      state.baselineSource = 'estimate';
+      state.baselineSource = null;
       state.carriedGrowth = 0;
       state.lastTokens = null;
       state.measuredSinceCompaction = false;
