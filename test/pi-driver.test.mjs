@@ -62,3 +62,8 @@ test('a reply that is not a JSON object is reported as invalid_reply, not salvag
   assert.throws(()=>parsePiEvents(lines([prose,settled])),e=>e.code==='invalid_reply');
   assert.match(promptFor({role:'implement'}),/request\.retry/);
 });
+test('a model error at the end of the run is reported as provider_error with the message',()=>{
+  const failed={type:'message_end',message:{role:'assistant',content:[],stopReason:'error',errorMessage:'The model failed mid-stream.',usage:null}};
+  assert.throws(()=>parsePiEvents(lines([failed,settled])),e=>e.code==='provider_error' && /mid-stream/.test(e.message));
+  assert.throws(()=>parsePiEvents(lines([end({},'length'),settled])),e=>e.code==='pi_incomplete');
+});

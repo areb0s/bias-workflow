@@ -100,3 +100,12 @@ test('a worker whose final reply was not JSON is resubmitted once on the same wo
   const blocked=await setup({alpha:'blocked'}); const r2=await run(blocked);
   assert.equal(r2.status,'blocked'); assert.equal(r2.jobs.filter(j=>j.role==='implement').length,2);
 });
+test('a provider failure mid-run is resubmitted once; a second failure blocks the round',async()=>{
+  const ctx=await setup({alpha:'provider-error-then-ok'}); const result=await run(ctx);
+  assert.equal(result.status,'completed'); assert.equal(alpha(result).retried,1); assert.equal(alpha(result).evaluation.verdict,'pass');
+  const events=(await readFile(path.join(ctx.output,'events.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+  assert.ok(events.some(e=>e.type==='job_resubmitted' && e.reason==='provider_error'));
+  const twice=await setup({alpha:'provider-error-twice'}); const r2=await run(twice);
+  assert.equal(r2.status,'blocked'); assert.equal(r2.failure.code,'candidate_blocked');
+  assert.equal(r2.jobs.filter(j=>j.role==='implement' && j.reason==='provider_error').length,2);
+});

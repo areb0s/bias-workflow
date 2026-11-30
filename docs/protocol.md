@@ -6,7 +6,7 @@
 
 프로세스 exit 0 + `status: "completed"`는 **작업이 정상적으로 종료됐다는 뜻**이다. 결과물 PASS와 같지 않다. 비정상 종료·차단 응답·파싱 실패·timeout은 인프라 차단으로 보존하고 자동 재시도하지 않는다.
 
-한 가지 예외: 드라이버가 **모델의 최종 응답이 JSON 객체가 아니었다**고 보고하면(`{"status":"blocked","code":"invalid_reply","reason":"..."}`), 엔진은 implement job에 한해 **같은 작업 사본에 1회 재제출**한다. 요청에 `retry: {attempt: 1, reason: "invalid_reply", detail}`가 붙고 파일은 이전 프로세스가 남긴 그대로다. 재제출도 실패하면 차단. 이건 형식 실수에 대한 중립 재제출이지 모델 재시도나 salvage가 아니다(E2E run4에서 산문 뒤에 JSON을 붙인 후보 하나가 25분짜리 라운드를 통째로 날린 뒤 도입).
+두 가지 예외(implement job에 한해 후보당 합산 1회): 드라이버가 **모델의 최종 응답이 JSON 객체가 아니었다**(`code: "invalid_reply"`) 또는 **모델/제공자가 실행 중 실패했다**(`code: "provider_error"`, Pi의 마지막 assistant stopReason이 error)고 보고하면, 엔진은 **같은 작업 사본에 1회 재제출**한다. 요청에 `retry: {attempt: 1, reason, detail}`가 붙고 파일은 이전 프로세스가 남긴 그대로다. 재제출도 실패하면 차단. 권한 거부·타임아웃·출력 한도·드라이버 프로토콜 위반은 재제출하지 않는다. 이건 형식 실수·인프라 장애에 대한 중립 재제출이지 모델 재시도나 salvage가 아니다(E2E run4: 산문 뒤에 JSON; run5: 무료 제공자 mid-stream 실패. 둘 다 25분짜리 라운드를 통째로 날렸다).
 
 ```json
 {"status":"blocked","reason":"needs_authorization: ..."}

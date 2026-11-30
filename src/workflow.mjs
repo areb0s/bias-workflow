@@ -6,7 +6,7 @@ import { validateConfig, validateVerification, validateEvolution, digest, bytesD
 import { findSessionFile, replayTranscript, replayFeedback } from './verify/replay.mjs';
 import { hygiene } from './verify/hygiene.mjs';
 import { tree, snapshot, assertTree, pinFiles, assertPins, noLinks, isInside, writeJson, readJson, ensureNewDirectory, createJournal, relativeFile } from './storage.mjs';
-import { runProcess, parseReply, parallelMap, expandCommand } from './process.mjs';
+import { runProcess, parseReply, parallelMap, expandCommand, RESUBMITTABLE_CODES } from './process.mjs';
 import { compactSummary } from './report.mjs';
 
 export async function loadConfig(file) {
@@ -214,12 +214,13 @@ export async function runWorkflow({configFile,output,signal}) {
         let reply, retried=0;
         try { reply=await job(candidate.driver,'implement',workspace,payload); }
         catch(error) {
-          // One resubmit on the same workspace when the worker's final reply was not a JSON object
-          // (a format slip, not an infrastructure or permission failure). The files stay as left.
-          if(error.code!=='invalid_reply') throw error;
+          // One resubmit on the same workspace when the worker's final reply was not a JSON object or
+          // the model/provider failed mid-run (neither is a permission or harness failure). The files
+          // stay as the first process left them; the second process is told why it is being asked.
+          if(!RESUBMITTABLE_CODES.includes(error.code)) throw error;
           retried=1;
-          await journal.record('job_resubmitted',{candidate:candidate.id,reason:'invalid_reply',detail:error.message.slice(0,300)});
-          reply=await job(candidate.driver,'implement',workspace,{...payload,retry:{attempt:1,reason:'invalid_reply',detail:error.message.slice(0,300)}});
+          await journal.record('job_resubmitted',{candidate:candidate.id,reason:error.code,detail:error.message.slice(0,300)});
+          reply=await job(candidate.driver,'implement',workspace,{...payload,retry:{attempt:1,reason:error.code,detail:error.message.slice(0,300)}});
         }
         const manifest=await tree(workspace,undefined,b.maxSnapshotBytes);
         // Seal by copy after process completion; subsequent reviews get another isolated copy.

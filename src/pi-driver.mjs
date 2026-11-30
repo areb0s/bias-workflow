@@ -26,6 +26,9 @@ export function parsePiEvents(stdout) {
       }
     }
   }
+  // A provider/model failure (stopReason error) is reported under its own code so the engine can
+  // resubmit the job once on the same workspace; every other incomplete outcome stays pi_incomplete.
+  if(settled && !aborted && last?.stopReason==='error') insist(false,'provider_error',`Model/provider error: ${(last.errorMessage ?? 'unknown').slice(0,300)}`);
   insist(settled && !aborted && last?.stopReason==='stop','pi_incomplete','Pi must settle with a successful complete assistant response');
   const text=(last.content ?? []).filter(b=>b.type==='text').map(b=>b.text).join('\n').trim();
   // Deliberately no fence stripping, JSON substring salvage or model retry: a reply that is not

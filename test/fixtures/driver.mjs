@@ -10,8 +10,9 @@ async function main() {
   if(mode==='bad-json') { console.log('not JSON'); return; }
   // First attempt answers with prose before the JSON (as the pi-driver reports it: invalid_reply);
   // the resubmitted attempt (request.retry present) answers correctly on the same workspace.
-  if(mode==='prose-then-json' && request.role==='implement') {
-    if(!request.retry) { await writeFile(file,'export function unique(values) { return [...new Set(values)]; }\n'); console.log(JSON.stringify({status:'blocked',code:'invalid_reply',reason:"Model response is not a JSON object: Unexpected token 'T'"})); process.exitCode=1; return; }
+  if(['prose-then-json','provider-error-then-ok','provider-error-twice'].includes(mode) && request.role==='implement') {
+    const code=mode==='prose-then-json' ? 'invalid_reply' : 'provider_error';
+    if(!request.retry || mode==='provider-error-twice') { await writeFile(file,'export function unique(values) { return [...new Set(values)]; }\n'); console.log(JSON.stringify({status:'blocked',code,reason:code==='invalid_reply' ? "Model response is not a JSON object: Unexpected token 'T'" : 'Model/provider error: The model failed mid-stream.'})); process.exitCode=1; return; }
     console.log(JSON.stringify({status:'completed',summary:'resubmitted: '+request.retry.reason})); return;
   }
   if(mode==='blocked') { console.log(JSON.stringify({status:'blocked',reason:'needs_authorization: fixture denial'})); return; }

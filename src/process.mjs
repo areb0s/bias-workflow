@@ -50,14 +50,14 @@ export async function runProcess({command,cwd,input='',timeoutMs,maxOutputBytes,
   ]);
   return result;
 }
+// Driver-reported blocks the engine may answer with one resubmit on the same workspace: the model's
+// final reply was not a JSON object, or the model/provider failed mid-run. Permission denials,
+// timeouts, output limits and protocol violations of the driver itself are never resubmitted.
+export const RESUBMITTABLE_CODES = Object.freeze(['invalid_reply','provider_error']);
 export function parseReply(result,label='driver') {
-  // A driver that reports the model's own reply as malformed ({status:'blocked', code:'invalid_reply'},
-  // normally with a nonzero exit) is distinguished from every other block so the engine can resubmit
-  // that job once. Any other nonzero exit, timeout or unparsable stdout stays job_blocked/invalid_reply
-  // of the driver protocol itself and is not retried.
   let parsed=null;
   try { parsed=JSON.parse(result.stdout); } catch {}
-  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.status === 'blocked' && parsed.code === 'invalid_reply') insist(false,'invalid_reply',`${label}: ${parsed.reason ?? 'model reply was not a JSON object'}`);
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.status === 'blocked' && RESUBMITTABLE_CODES.includes(parsed.code)) insist(false,parsed.code,`${label}: ${parsed.reason ?? parsed.code}`);
   insist(result.status === 'completed', 'job_blocked', `${label}: ${result.reason}; exit=${result.exitCode}${result.error ? '; '+result.error : ''}`);
   insist(parsed !== null, 'invalid_reply', `${label}: stdout must contain exactly one JSON object`);
   insist(parsed && typeof parsed === 'object' && !Array.isArray(parsed), 'invalid_reply', `${label}: object required`);
