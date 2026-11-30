@@ -57,3 +57,8 @@ test('implementer reports commands verbatim; evaluator reports file:line evidenc
   assert.match(promptFor({role:'evaluate'}),/observations/);
   assert.match(promptFor({role:'evaluate'}),/cannot settle from the files is unknown, never pass/);
 });
+test('a reply that is not a JSON object is reported as invalid_reply, not salvaged',()=>{
+  const prose={type:'message_end',message:{role:'assistant',content:[{type:'text',text:'The spec does not say.\n\n{"status":"completed"}'}],stopReason:'stop',usage:{input:1,output:1,cacheRead:0,cacheWrite:0}}};
+  assert.throws(()=>parsePiEvents(lines([prose,settled])),e=>e.code==='invalid_reply');
+  assert.match(promptFor({role:'implement'}),/request\.retry/);
+});

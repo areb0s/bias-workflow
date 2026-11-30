@@ -51,12 +51,18 @@ export async function runProcess({command,cwd,input='',timeoutMs,maxOutputBytes,
   return result;
 }
 export function parseReply(result,label='driver') {
+  // A driver that reports the model's own reply as malformed ({status:'blocked', code:'invalid_reply'},
+  // normally with a nonzero exit) is distinguished from every other block so the engine can resubmit
+  // that job once. Any other nonzero exit, timeout or unparsable stdout stays job_blocked/invalid_reply
+  // of the driver protocol itself and is not retried.
+  let parsed=null;
+  try { parsed=JSON.parse(result.stdout); } catch {}
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.status === 'blocked' && parsed.code === 'invalid_reply') insist(false,'invalid_reply',`${label}: ${parsed.reason ?? 'model reply was not a JSON object'}`);
   insist(result.status === 'completed', 'job_blocked', `${label}: ${result.reason}; exit=${result.exitCode}${result.error ? '; '+result.error : ''}`);
-  let reply;
-  try { reply=JSON.parse(result.stdout); } catch { insist(false,'invalid_reply',`${label}: stdout must contain exactly one JSON object`); }
-  insist(reply && typeof reply === 'object' && !Array.isArray(reply), 'invalid_reply', `${label}: object required`);
-  insist(reply.status === 'completed', 'job_blocked', `${label}: ${reply.reason ?? 'did not complete'}`);
-  return reply;
+  insist(parsed !== null, 'invalid_reply', `${label}: stdout must contain exactly one JSON object`);
+  insist(parsed && typeof parsed === 'object' && !Array.isArray(parsed), 'invalid_reply', `${label}: object required`);
+  insist(parsed.status === 'completed', 'job_blocked', `${label}: ${parsed.reason ?? 'did not complete'}`);
+  return parsed;
 }
 export async function parallelMap(items,concurrency,fn) {
   let next=0, failed=false;

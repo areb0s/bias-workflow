@@ -86,3 +86,17 @@ test('a check cited for a requirement it does not cover is dropped: PASS without
   const f2=alpha(r2).evaluation.findings.find(x=>x.requirementId==='constraint-1');
   assert.equal(f2.status,'pass'); assert.deepEqual(f2.evidence,['unique.mjs']); assert.equal(alpha(r2).evaluation.verdict,'pass');
 });
+test('a worker whose final reply was not JSON is resubmitted once on the same workspace; other blocks are not',async()=>{
+  const ctx=await setup({alpha:'prose-then-json'}); const result=await run(ctx);
+  assert.equal(result.status,'completed');
+  const a=alpha(result); assert.equal(a.retried,1); assert.equal(a.evaluation.verdict,'pass');
+  const implement=result.jobs.filter(j=>j.role==='implement');
+  assert.equal(implement.length,3); assert.equal(implement.filter(j=>j.status==='blocked' && j.reason==='invalid_reply').length,1);
+  const events=(await readFile(path.join(ctx.output,'events.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+  assert.ok(events.some(e=>e.type==='job_resubmitted' && e.candidate==='alpha'));
+  const dirs=await readdir(path.join(ctx.output,'jobs'));
+  const retryRequest=(await Promise.all(dirs.map(d=>readFile(path.join(ctx.output,'jobs',d,'request.json'),'utf8').then(JSON.parse)))).find(r=>r.retry);
+  assert.equal(retryRequest.retry.reason,'invalid_reply'); assert.equal(retryRequest.workspace,implement[0].workspace ?? retryRequest.workspace);
+  const blocked=await setup({alpha:'blocked'}); const r2=await run(blocked);
+  assert.equal(r2.status,'blocked'); assert.equal(r2.jobs.filter(j=>j.role==='implement').length,2);
+});

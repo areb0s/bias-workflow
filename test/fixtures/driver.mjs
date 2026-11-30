@@ -8,6 +8,12 @@ const request=JSON.parse(input), mode=process.argv[2] ?? 'set';
 const file=path.join(request.workspace,'unique.mjs');
 async function main() {
   if(mode==='bad-json') { console.log('not JSON'); return; }
+  // First attempt answers with prose before the JSON (as the pi-driver reports it: invalid_reply);
+  // the resubmitted attempt (request.retry present) answers correctly on the same workspace.
+  if(mode==='prose-then-json' && request.role==='implement') {
+    if(!request.retry) { await writeFile(file,'export function unique(values) { return [...new Set(values)]; }\n'); console.log(JSON.stringify({status:'blocked',code:'invalid_reply',reason:"Model response is not a JSON object: Unexpected token 'T'"})); process.exitCode=1; return; }
+    console.log(JSON.stringify({status:'completed',summary:'resubmitted: '+request.retry.reason})); return;
+  }
   if(mode==='blocked') { console.log(JSON.stringify({status:'blocked',reason:'needs_authorization: fixture denial'})); return; }
   if(request.role==='implement' && ['wrong','double','triple','keep','tamper-check'].includes(mode)) {
     await new Promise(r=>setTimeout(r,120));

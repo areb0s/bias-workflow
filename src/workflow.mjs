@@ -210,12 +210,22 @@ export async function runWorkflow({configFile,output,signal}) {
       const settled=await parallelMap(config.candidates,b.concurrency,async candidate=>{
         const workspace=path.join(roundDir,candidate.id);
         await snapshot(accepted.path,workspace,undefined,b.maxSnapshotBytes);
-        const reply=await job(candidate.driver,'implement',workspace,{spec,specDigest:digest(spec),objectives:config.objectives,baselineDigest:accepted.digest});
+        const payload={spec,specDigest:digest(spec),objectives:config.objectives,baselineDigest:accepted.digest};
+        let reply, retried=0;
+        try { reply=await job(candidate.driver,'implement',workspace,payload); }
+        catch(error) {
+          // One resubmit on the same workspace when the worker's final reply was not a JSON object
+          // (a format slip, not an infrastructure or permission failure). The files stay as left.
+          if(error.code!=='invalid_reply') throw error;
+          retried=1;
+          await journal.record('job_resubmitted',{candidate:candidate.id,reason:'invalid_reply',detail:error.message.slice(0,300)});
+          reply=await job(candidate.driver,'implement',workspace,{...payload,retry:{attempt:1,reason:'invalid_reply',detail:error.message.slice(0,300)}});
+        }
         const manifest=await tree(workspace,undefined,b.maxSnapshotBytes);
         // Seal by copy after process completion; subsequent reviews get another isolated copy.
         const artifactPath=path.join(roundDir,candidate.id+'-artifact');
         await snapshot(workspace,artifactPath,undefined,b.maxSnapshotBytes);
-        return {id:candidate.id,artifact:{path:artifactPath,digest:manifest.digest},provenance:reply};
+        return {id:candidate.id,retried,artifact:{path:artifactPath,digest:manifest.digest},provenance:reply};
       });
       const failures=settled.filter(r=>r.status==='rejected');
       if(failures.length) {
