@@ -32,14 +32,17 @@ test('resolveForModel: absolute budget bounded by the window, per-model override
   assert.equal(small.budgetLimitedByWindow, true);
 });
 
-test('shouldTrigger: over budget, with the consecutive guard', () => {
-  const base = { budgetTokens: 48000, minNewTokensBetweenCompactions: 8000 };
-  assert.equal(shouldTrigger({ ...base, tokens: 40000 }).trigger, false);
-  assert.equal(shouldTrigger({ ...base, tokens: 50000 }).trigger, true);
-  const held = shouldTrigger({ ...base, tokens: 50000, tokensAtLastCompaction: 45000 });
-  assert.equal(held.trigger, false);
-  assert.equal(held.reason, 'too-soon-after-compaction');
-  assert.equal(shouldTrigger({ ...base, tokens: 54000, tokensAtLastCompaction: 45000 }).trigger, true);
+test('shouldTrigger: growth over the baseline, window ceiling as the last resort', () => {
+  const base = { budgetTokens: 48000, windowCeiling: 180000 };
+  // No baseline yet: only the ceiling can trigger.
+  assert.equal(shouldTrigger({ ...base, tokens: 100000 }).trigger, false);
+  assert.equal(shouldTrigger({ ...base, tokens: 180001 }).reason, 'window-ceiling');
+  assert.equal(shouldTrigger({ ...base, tokens: 90000, baseline: 45000 }).reason, 'under-budget');
+  const over = shouldTrigger({ ...base, tokens: 93001, baseline: 45000 });
+  assert.equal(over.trigger, true);
+  assert.equal(over.reason, 'over-budget');
+  assert.equal(over.growth, 48001);
+  assert.equal(shouldTrigger({ ...base, tokens: NaN, baseline: 1 }).reason, 'unknown-size');
 });
 
 test('brief prompt v3: standing constraints only, exact quotes, handoff kinds', () => {
@@ -116,26 +119,35 @@ test('harvestUserMessages: user text only, excluded ids, injected wrappers skipp
   assert.equal(bounded.total, 3);
 });
 
-test('createContextPolicy: the budget counts content beyond the measured prefix; the post-compaction estimate is calibrated by the first real measurement', () => {
+test('createContextPolicy: the budget is growth since a measured baseline, so the fixed prefix never counts', () => {
   const { config } = normalizeConfig({ budgetTokens: 48000, minNewTokensBetweenCompactions: 8000 });
-  // The live session that looped: prefix ~56K (system prompt + MCP tool schemas), 69-75K total right after each compaction.
-  const p = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 1000000, prefixTokens: 56000 });
-  p.recordCompaction({ tokensAfter: 22000, reason: 'workflow-run-completed' }); // estimate with the old 9K prefix guess
+  // The live session that looped: ~30-50K of fixed prefix behind claude-bridge, 69-75K total right after each compaction.
+  const p = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 1000000 });
+  // Session start: the first measurement is the baseline (prefix + first turn), no trigger.
+  assert.equal(p.onTokens({ tokens: 60000 }).reason, 'baseline-calibrated');
+  assert.equal(p.onTokens({ tokens: 100000 }).reason, 'under-budget');
+  assert.equal(p.onTokens({ tokens: 108001 }).trigger, true);
+  p.recordCompaction({ tokensAfter: 22000, reason: 'workflow-run-completed' }); // estimate with the 9K prefix guess
   assert.equal(p.state.baselineProvisional, true);
   assert.equal(p.onTokens({ tokens: 75000 }).reason, 'baseline-calibrated');
-  assert.equal(p.state.tokensAtLastCompaction, 75000);
-  // 75K total is 19K of content: far under budget even though it is above 48K in absolute terms.
+  assert.equal(p.state.baseline, 75000);
+  // 75K total right after the compaction is 0 growth: far under budget even though it is above 48K in absolute terms.
   assert.equal(p.onTokens({ tokens: 75000 }).reason, 'under-budget');
   assert.equal(p.onTokens({ tokens: 100000 }).reason, 'under-budget');
-  assert.equal(p.onTokens({ tokens: 56000 + 48001 }).trigger, true);
-  // A later prefix change (tools added) moves the line.
-  p.setPrefixTokens(70000);
-  assert.equal(p.onTokens({ tokens: 70000 + 40000 }).reason, 'under-budget');
-  assert.equal(p.onTokens({ tokens: 70000 + 48001 }).trigger, true);
-  // Window ceiling applies after the prefix.
-  const small = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 100000, reserveTokens: 16384, prefixTokens: 56000 });
-  assert.equal(small.resolved.budgetTokens, 100000 - 16384 - 56000);
-  assert.equal(small.resolved.budgetLimitedByWindow, true);
+  assert.equal(p.onTokens({ tokens: 75000 + 48001 }).trigger, true);
+  // A model switch changes the prefix: the baseline is re-measured, not reused.
+  p.setModel('x/other', 1000000);
+  assert.equal(p.state.baselineProvisional, true);
+  assert.equal(p.onTokens({ tokens: 40000 }).reason, 'baseline-calibrated');
+  assert.equal(p.onTokens({ tokens: 88000 }).reason, 'under-budget');
+  assert.equal(p.onTokens({ tokens: 88001 }).trigger, true);
+  // Same model again: baseline kept.
+  p.setModel('x/other', 1000000);
+  assert.equal(p.state.baselineProvisional, false);
+  // Window ceiling is the last resort (small window, big baseline).
+  const small = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 100000, reserveTokens: 16384 });
+  assert.equal(small.onTokens({ tokens: 50000 }).reason, 'baseline-calibrated');
+  assert.equal(small.onTokens({ tokens: 84000 }).reason, 'window-ceiling');
 });
 
 test('createContextPolicy: event trigger first, budget as safety net, guard applies to both', () => {
@@ -146,16 +158,20 @@ test('createContextPolicy: event trigger first, budget as safety net, guard appl
   p.recordCompaction({ tokensAfter: 12000 });
   assert.equal(p.state.compactions, 1);
   assert.equal(p.state.lastReason, 'workflow-run-completed');
-  // 4K of new work since the event compaction: another event does not re-compact
+  // First measurement after the compaction (16K) becomes the baseline; 0 new tokens: another event does not re-compact
   assert.equal(p.onWorkflowRunCompleted({ tokens: 16000 }).reason, 'too-soon-after-compaction');
-  assert.equal(p.onTokens({ tokens: 30000 }).trigger, false);
-  assert.equal(p.onTokens({ tokens: 49000 }).trigger, true);
+  assert.equal(p.state.baseline, 16000);
+  assert.equal(p.onWorkflowRunCompleted({ tokens: 24000 }).trigger, true);
+  p.recordCompaction({ tokensAfter: 12000 });
+  assert.equal(p.onTokens({ tokens: 20000 }).reason, 'baseline-calibrated');
+  assert.equal(p.onTokens({ tokens: 60000 }).trigger, false);
+  assert.equal(p.onTokens({ tokens: 68001 }).trigger, true);
   p.recordCompaction({ tokensAfter: 45000 });
   // The first measurement after a compaction replaces the estimate (45000) and never triggers.
   assert.equal(p.onTokens({ tokens: 50000 }).reason, 'baseline-calibrated');
-  assert.equal(p.state.tokensAtLastCompaction, 50000);
-  assert.equal(p.onTokens({ tokens: 53000 }).reason, 'too-soon-after-compaction');
-  assert.equal(p.onTokens({ tokens: 58000 }).trigger, true);
+  assert.equal(p.state.baseline, 50000);
+  assert.equal(p.onTokens({ tokens: 53000 }).reason, 'under-budget');
+  assert.equal(p.onTokens({ tokens: 98001 }).trigger, true);
   assert.equal(p.state.lastReason, 'over-budget');
   // window change re-resolves the budget
   p.setModel('x/tiny', 32000);

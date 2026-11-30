@@ -66,17 +66,20 @@ export function normalizeConfig(raw = {}) {
   return { config: out, problems };
 }
 
-// Effective settings for one model. The budget is absolute (task-sized) and counts the compressible
-// content only: tokens beyond the fixed prefix (system prompt + tool schemas), which compaction cannot
-// shrink. It is bounded by what the window leaves after the prefix and Pi's reserve.
-export function resolveForModel(config, modelKey, contextWindow, reserveTokens = 16384, prefixTokens = 0) {
+// Effective settings for one model. The budget is absolute (task-sized): how much the context may
+// grow beyond the measured baseline (the size right after the last compaction, session start or
+// model switch) before compacting. Growth excludes the fixed prefix (system prompt, tool schemas,
+// provider-side wrapping) by construction, so it needs no estimate of that prefix. The budget is
+// bounded by the window minus Pi's reserve.
+export function resolveForModel(config, modelKey, contextWindow, reserveTokens = 16384) {
   const o = (modelKey && config.modelOverrides[modelKey]) || {};
   const budget = o.budgetTokens ?? config.budgetTokens;
-  const ceiling = Number.isFinite(contextWindow) && contextWindow > 0 ? Math.max(1, contextWindow - reserveTokens - prefixTokens) : Infinity;
+  const ceiling = Number.isFinite(contextWindow) && contextWindow > 0 ? Math.max(1, contextWindow - reserveTokens) : Infinity;
   return {
     modelKey: modelKey ?? null,
     budgetTokens: Math.min(budget, ceiling),
     budgetLimitedByWindow: budget > ceiling,
+    windowCeiling: ceiling,
     keepRecentTokens: o.keepRecentTokens ?? config.keepRecentTokens,
     briefMaxTokens: o.briefMaxTokens ?? config.briefMaxTokens,
     minNewTokensBetweenCompactions: config.minNewTokensBetweenCompactions,
@@ -86,15 +89,18 @@ export function resolveForModel(config, modelKey, contextWindow, reserveTokens =
   };
 }
 
-// Size trigger with the consecutive-compaction guard. `tokens` and `tokensAtLastCompaction` are
-// content tokens (context minus the fixed prefix); the latter is the size right after the previous
-// compaction (null when none yet).
-export function shouldTrigger({ tokens, budgetTokens, tokensAtLastCompaction = null, minNewTokensBetweenCompactions }) {
-  if (!Number.isFinite(tokens) || tokens <= budgetTokens) return { trigger: false, reason: 'under-budget' };
-  if (tokensAtLastCompaction !== null && tokens - tokensAtLastCompaction < minNewTokensBetweenCompactions) {
-    return { trigger: false, reason: 'too-soon-after-compaction', newTokens: tokens - tokensAtLastCompaction };
+// Growth trigger. `tokens` is the provider-measured context size now; `baseline` the measured size
+// right after the previous compaction (or session start / model switch). Both include the same fixed
+// prefix, so the difference is new content only. The window ceiling is the last resort when the
+// baseline is unknown or the budget cannot fit.
+export function shouldTrigger({ tokens, baseline = null, budgetTokens, windowCeiling = Infinity }) {
+  if (!Number.isFinite(tokens)) return { trigger: false, reason: 'unknown-size' };
+  if (baseline !== null) {
+    const growth = tokens - baseline;
+    if (growth > budgetTokens) return { trigger: true, reason: 'over-budget', growth };
   }
-  return { trigger: true, reason: 'over-budget' };
+  if (tokens > windowCeiling) return { trigger: true, reason: 'window-ceiling' };
+  return { trigger: false, reason: 'under-budget', growth: baseline === null ? null : tokens - baseline };
 }
 
 export const BRIEF_SECTIONS = ['Task', 'User constraints', 'State', 'Plan and completion criteria', 'Open decisions', 'Pointers'];

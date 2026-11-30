@@ -53,26 +53,14 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
   let pendingEventCompaction = false;
   const launches = new Map<string, Launch>();
 
-  // Fixed part of every request that compaction cannot shrink: system prompt + active tool schemas.
-  // Measured live (about 4 chars per token) because it varies a lot between sessions (9K bare, 56K
-  // with many MCP tools) and grows when tools are added mid-session.
-  function prefixTokensOf(ctx: ExtensionContext): number {
-    try {
-      const active = new Set(pi.getActiveTools());
-      const tools = pi.getAllTools().filter((t) => active.has(t.name));
-      return Math.ceil((ctx.getSystemPrompt().length + JSON.stringify(tools).length) / 4);
-    } catch { return 0; }
-  }
-
   function ensurePolicy(ctx: ExtensionContext): Policy {
     const loaded = loadContextConfig({ projectDir: ctx.cwd, homeDir: os.homedir() });
     configProblems = loaded.problems;
     const settings = pi.getSettings() as { compaction?: { reserveTokens?: number } };
     const reserve = settings.compaction?.reserveTokens ?? 16384;
     const model = ctx.model;
-    const prefix = prefixTokensOf(ctx);
-    if (!policy) policy = createContextPolicy(loaded.config, { modelKey: modelKeyOf(model), contextWindow: model?.contextWindow ?? Infinity, reserveTokens: reserve, prefixTokens: prefix });
-    else { policy.setPrefixTokens(prefix); policy.setModel(modelKeyOf(model), model?.contextWindow ?? Infinity); }
+    if (!policy) policy = createContextPolicy(loaded.config, { modelKey: modelKeyOf(model), contextWindow: model?.contextWindow ?? Infinity, reserveTokens: reserve });
+    else policy.setModel(modelKeyOf(model), model?.contextWindow ?? Infinity);
     return policy;
   }
 
@@ -119,8 +107,8 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     const p = ensurePolicy(ctx);
     const reason = pendingEventCompaction ? "workflow-run-completed" : event.reason === "manual" ? "manual" : "over-budget";
     pendingEventCompaction = false;
-    p.recordCompaction({ tokensAfter: estimateAfterCompaction(event.compactionEntry.summary, p.resolved, p.state.prefixTokens), reason });
-    if (!event.fromExtension) pi.appendEntry(ENTRY, { kind: "default-summary", reason, tokensAfter: p.state.tokensAtLastCompaction });
+    p.recordCompaction({ tokensAfter: estimateAfterCompaction(event.compactionEntry.summary, p.resolved), reason });
+    if (!event.fromExtension) pi.appendEntry(ENTRY, { kind: "default-summary", reason, tokensAfter: p.state.baseline });
   });
 
   // A compaction that failed or had nothing to compact (small session) consumes the pending event;
@@ -144,7 +132,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     }
     if (tokens === null) return;
     const decision = p.onTokens({ tokens });
-    if (decision.reason === "baseline-calibrated") { try { pi.appendEntry(ENTRY, { kind: "baseline", tokens, prefixTokens: p.state.prefixTokens, contentTokens: tokens - p.state.prefixTokens }); } catch { /* best effort */ } }
+    if (decision.reason === "baseline-calibrated") { try { pi.appendEntry(ENTRY, { kind: "baseline", tokens, model: modelKeyOf(ctx.model) }); } catch { /* best effort */ } }
     if (decision.trigger) ctx.compact();
   });
 
@@ -219,7 +207,8 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
         const p = ensurePolicy(ctx);
         const runs = [...launches.values()].map((l) => ({ id: l.id, status: l.status, exitCode: l.exitCode, output: l.output, configFile: l.configFile, startedAt: l.startedAt }));
         const usage = ctx.getContextUsage()?.tokens ?? null;
-        const text = [`context: budget ${p.resolved.budgetTokens} content tokens beyond the prefix of ${p.state.prefixTokens} (window-limited: ${p.resolved.budgetLimitedByWindow}); now ${usage === null ? "unknown" : `${usage} total / ${usage - p.state.prefixTokens} content`}; baseline ${p.state.tokensAtLastCompaction ?? "none"}${p.state.baselineProvisional ? " (estimate)" : ""}; compactions ${p.state.compactions}, last ${p.state.lastReason ?? "none"}, pending event ${pendingEventCompaction}`, ...runs.map((r) => `run ${r.id}: ${r.status}${r.exitCode === null ? "" : ` (exit ${r.exitCode})`} → ${r.output}`), ...(configProblems.length ? [`config problems: ${configProblems.join("; ")}`] : [])].join("\n");
+        const base = p.state.baseline;
+        const text = [`context: budget ${p.resolved.budgetTokens} tokens of growth since the baseline (window-limited: ${p.resolved.budgetLimitedByWindow}); now ${usage ?? "unknown"}; baseline ${base ?? "none"}${p.state.baselineProvisional ? " (provisional)" : ""}${usage !== null && base !== null ? `, growth ${usage - base}` : ""}; compactions ${p.state.compactions}, last ${p.state.lastReason ?? "none"}, pending event ${pendingEventCompaction}`, ...runs.map((r) => `run ${r.id}: ${r.status}${r.exitCode === null ? "" : ` (exit ${r.exitCode})`} → ${r.output}`), ...(configProblems.length ? [`config problems: ${configProblems.join("; ")}`] : [])].join("\n");
         return { content: [{ type: "text", text }], details: { runs, context: p.resolved, state: p.state } };
       }
       if (!params.configFile) return { content: [{ type: "text", text: `bias_workflow ${params.action}: configFile is required` }], details: {}, isError: true };
