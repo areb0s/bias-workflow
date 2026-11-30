@@ -108,6 +108,14 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     if (!event.fromExtension) pi.appendEntry(ENTRY, { kind: "default-summary", reason, tokensAfter: p.state.tokensAtLastCompaction });
   });
 
+  // A compaction that failed or had nothing to compact (small session) consumes the pending event;
+  // otherwise every later idle point would request compaction again (seen in the RPC-driven test).
+  pi.on("session_compact_failed", (event) => {
+    const consumed = pendingEventCompaction;
+    pendingEventCompaction = false;
+    try { pi.appendEntry(ENTRY, { kind: "compaction-failed", reason: event.reason, errorMessage: event.errorMessage ?? null, aborted: event.aborted, fromExtension: event.fromExtension, consumedPendingEvent: consumed }); } catch { /* best effort */ }
+  });
+
   // Budget safety net, and the deferred event trigger when a run finished while the agent was busy.
   pi.on("agent_settled", (_event, ctx) => {
     if (!ctx.isIdle()) return;
