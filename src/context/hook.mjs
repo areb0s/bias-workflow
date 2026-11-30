@@ -4,7 +4,9 @@
 import { buildBriefPrompt, classifyHandoff, estimateTokensFromText, validateBrief } from './brief.mjs';
 import { harvestUserMessages } from './harvest.mjs';
 
-export const PREFIX_TOKENS_ESTIMATE = 9000; // measured first-turn input of a main session (system prompt + tools)
+// Fallback only: a main session with many MCP tools measured ~56K, a bare session ~9K. The extension
+// measures the live prefix (system prompt + active tool schemas) and passes it explicitly.
+export const PREFIX_TOKENS_ESTIMATE = 9000;
 
 export const modelKeyOf = (model) => (model ? `${model.provider}/${model.id}` : null);
 

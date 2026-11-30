@@ -66,11 +66,13 @@ export function normalizeConfig(raw = {}) {
   return { config: out, problems };
 }
 
-// Effective settings for one model. The budget is absolute (task-sized), bounded by the model window.
-export function resolveForModel(config, modelKey, contextWindow, reserveTokens = 16384) {
+// Effective settings for one model. The budget is absolute (task-sized) and counts the compressible
+// content only: tokens beyond the fixed prefix (system prompt + tool schemas), which compaction cannot
+// shrink. It is bounded by what the window leaves after the prefix and Pi's reserve.
+export function resolveForModel(config, modelKey, contextWindow, reserveTokens = 16384, prefixTokens = 0) {
   const o = (modelKey && config.modelOverrides[modelKey]) || {};
   const budget = o.budgetTokens ?? config.budgetTokens;
-  const ceiling = Number.isFinite(contextWindow) && contextWindow > 0 ? Math.max(1, contextWindow - reserveTokens) : Infinity;
+  const ceiling = Number.isFinite(contextWindow) && contextWindow > 0 ? Math.max(1, contextWindow - reserveTokens - prefixTokens) : Infinity;
   return {
     modelKey: modelKey ?? null,
     budgetTokens: Math.min(budget, ceiling),
@@ -84,8 +86,9 @@ export function resolveForModel(config, modelKey, contextWindow, reserveTokens =
   };
 }
 
-// Size trigger with the consecutive-compaction guard. `tokensAtLastCompaction` is the context size
-// right after the previous compaction (null when none yet).
+// Size trigger with the consecutive-compaction guard. `tokens` and `tokensAtLastCompaction` are
+// content tokens (context minus the fixed prefix); the latter is the size right after the previous
+// compaction (null when none yet).
 export function shouldTrigger({ tokens, budgetTokens, tokensAtLastCompaction = null, minNewTokensBetweenCompactions }) {
   if (!Number.isFinite(tokens) || tokens <= budgetTokens) return { trigger: false, reason: 'under-budget' };
   if (tokensAtLastCompaction !== null && tokens - tokensAtLastCompaction < minNewTokensBetweenCompactions) {

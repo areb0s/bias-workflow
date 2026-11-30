@@ -116,6 +116,28 @@ test('harvestUserMessages: user text only, excluded ids, injected wrappers skipp
   assert.equal(bounded.total, 3);
 });
 
+test('createContextPolicy: the budget counts content beyond the measured prefix; the post-compaction estimate is calibrated by the first real measurement', () => {
+  const { config } = normalizeConfig({ budgetTokens: 48000, minNewTokensBetweenCompactions: 8000 });
+  // The live session that looped: prefix ~56K (system prompt + MCP tool schemas), 69-75K total right after each compaction.
+  const p = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 1000000, prefixTokens: 56000 });
+  p.recordCompaction({ tokensAfter: 22000, reason: 'workflow-run-completed' }); // estimate with the old 9K prefix guess
+  assert.equal(p.state.baselineProvisional, true);
+  assert.equal(p.onTokens({ tokens: 75000 }).reason, 'baseline-calibrated');
+  assert.equal(p.state.tokensAtLastCompaction, 75000);
+  // 75K total is 19K of content: far under budget even though it is above 48K in absolute terms.
+  assert.equal(p.onTokens({ tokens: 75000 }).reason, 'under-budget');
+  assert.equal(p.onTokens({ tokens: 100000 }).reason, 'under-budget');
+  assert.equal(p.onTokens({ tokens: 56000 + 48001 }).trigger, true);
+  // A later prefix change (tools added) moves the line.
+  p.setPrefixTokens(70000);
+  assert.equal(p.onTokens({ tokens: 70000 + 40000 }).reason, 'under-budget');
+  assert.equal(p.onTokens({ tokens: 70000 + 48001 }).trigger, true);
+  // Window ceiling applies after the prefix.
+  const small = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 100000, reserveTokens: 16384, prefixTokens: 56000 });
+  assert.equal(small.resolved.budgetTokens, 100000 - 16384 - 56000);
+  assert.equal(small.resolved.budgetLimitedByWindow, true);
+});
+
 test('createContextPolicy: event trigger first, budget as safety net, guard applies to both', () => {
   const { config } = normalizeConfig({ budgetTokens: 48000, minNewTokensBetweenCompactions: 8000 });
   const p = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 200000 });
@@ -129,8 +151,11 @@ test('createContextPolicy: event trigger first, budget as safety net, guard appl
   assert.equal(p.onTokens({ tokens: 30000 }).trigger, false);
   assert.equal(p.onTokens({ tokens: 49000 }).trigger, true);
   p.recordCompaction({ tokensAfter: 45000 });
-  assert.equal(p.onTokens({ tokens: 50000 }).reason, 'too-soon-after-compaction');
-  assert.equal(p.onTokens({ tokens: 53000 }).trigger, true);
+  // The first measurement after a compaction replaces the estimate (45000) and never triggers.
+  assert.equal(p.onTokens({ tokens: 50000 }).reason, 'baseline-calibrated');
+  assert.equal(p.state.tokensAtLastCompaction, 50000);
+  assert.equal(p.onTokens({ tokens: 53000 }).reason, 'too-soon-after-compaction');
+  assert.equal(p.onTokens({ tokens: 58000 }).trigger, true);
   assert.equal(p.state.lastReason, 'over-budget');
   // window change re-resolves the budget
   p.setModel('x/tiny', 32000);

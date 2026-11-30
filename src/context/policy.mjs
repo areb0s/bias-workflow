@@ -37,23 +37,37 @@ export function loadContextConfig({ projectDir, homeDir, readFile = (f) => readF
 // compact now and records the outcome so the guard has a reference point.
 /**
  * @param {ReturnType<typeof normalizeConfig>['config']} config
- * @param {{ modelKey?: string | null, contextWindow?: number, reserveTokens?: number }} [options]
+ * @param {{ modelKey?: string | null, contextWindow?: number, reserveTokens?: number, prefixTokens?: number }} [options]
  */
-export function createContextPolicy(config, { modelKey = null, contextWindow = Infinity, reserveTokens = 16384 } = {}) {
-  let resolved = resolveForModel(config, modelKey, contextWindow, reserveTokens);
-  const state = { tokensAtLastCompaction: null, compactions: 0, lastReason: null, pendingEvent: null };
+export function createContextPolicy(config, { modelKey = null, contextWindow = Infinity, reserveTokens = 16384, prefixTokens = 0 } = {}) {
+  let resolved = resolveForModel(config, modelKey, contextWindow, reserveTokens, prefixTokens);
+  // `tokensAtLastCompaction` is a full-context measurement. Right after a compaction it is only an
+  // estimate (Pi cannot measure until the next model response), so it stays provisional until the
+  // first real measurement replaces it. Without that, an estimate below the real size made every idle
+  // point look like "over budget with lots of new tokens" and compaction ran on every turn.
+  const state = { tokensAtLastCompaction: null, baselineProvisional: false, prefixTokens, compactions: 0, lastReason: null, pendingEvent: null };
 
+  const content = (tokens) => tokens - state.prefixTokens;
+  const calibrate = (tokens) => {
+    if (!state.baselineProvisional || !Number.isFinite(tokens)) return false;
+    state.tokensAtLastCompaction = tokens;
+    state.baselineProvisional = false;
+    return true;
+  };
   const guard = (tokens) => state.tokensAtLastCompaction !== null && Number.isFinite(tokens) && tokens - state.tokensAtLastCompaction < resolved.minNewTokensBetweenCompactions;
 
   return {
     get resolved() { return resolved; },
     get state() { return { ...state }; },
     /** @param {string | null} nextModelKey @param {number} [nextWindow] */
-    setModel(nextModelKey, nextWindow = contextWindow) { modelKey = nextModelKey; contextWindow = nextWindow; resolved = resolveForModel(config, modelKey, contextWindow, reserveTokens); return resolved; },
+    setModel(nextModelKey, nextWindow = contextWindow) { modelKey = nextModelKey; contextWindow = nextWindow; resolved = resolveForModel(config, modelKey, contextWindow, reserveTokens, state.prefixTokens); return resolved; },
+    // Fixed prefix (system prompt + tool schemas) measured by the host; the budget counts tokens beyond it.
+    setPrefixTokens(next) { state.prefixTokens = Number.isFinite(next) && next > 0 ? Math.round(next) : 0; resolved = resolveForModel(config, modelKey, contextWindow, reserveTokens, state.prefixTokens); return resolved; },
 
     // Called when a workflow run finishes. Returns a decision; the host compacts when `trigger` is true.
     onWorkflowRunCompleted({ tokens }) {
       if (!resolved.triggers.workflowRunCompleted) return { trigger: false, reason: 'event-trigger-disabled' };
+      calibrate(tokens);
       if (guard(tokens)) return { trigger: false, reason: 'too-soon-after-compaction', newTokens: tokens - state.tokensAtLastCompaction };
       state.pendingEvent = 'workflow-run-completed';
       return { trigger: true, reason: 'workflow-run-completed' };
@@ -62,12 +76,15 @@ export function createContextPolicy(config, { modelKey = null, contextWindow = I
     // Called when the host knows the current context size (e.g. after each agent turn).
     onTokens({ tokens }) {
       if (!resolved.triggers.budget) return { trigger: false, reason: 'budget-trigger-disabled' };
-      return shouldTrigger({ tokens, budgetTokens: resolved.budgetTokens, tokensAtLastCompaction: state.tokensAtLastCompaction, minNewTokensBetweenCompactions: resolved.minNewTokensBetweenCompactions });
+      if (calibrate(tokens)) return { trigger: false, reason: 'baseline-calibrated', tokensAtLastCompaction: tokens };
+      const baseline = state.tokensAtLastCompaction === null ? null : content(state.tokensAtLastCompaction);
+      return shouldTrigger({ tokens: content(tokens), budgetTokens: resolved.budgetTokens, tokensAtLastCompaction: baseline, minNewTokensBetweenCompactions: resolved.minNewTokensBetweenCompactions });
     },
 
-    // Record a completed compaction and the context size it left behind.
+    // Record a completed compaction and the (estimated) context size it left behind.
     recordCompaction({ tokensAfter, reason = state.pendingEvent ?? 'over-budget' }) {
       state.tokensAtLastCompaction = Number.isFinite(tokensAfter) ? tokensAfter : 0;
+      state.baselineProvisional = true;
       state.compactions++;
       state.lastReason = reason;
       state.pendingEvent = null;
