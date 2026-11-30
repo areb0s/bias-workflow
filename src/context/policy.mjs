@@ -36,11 +36,15 @@ export function loadContextConfig({ projectDir, homeDir, readFile = (f) => readF
 
 // Per-session policy object. The host feeds token counts and events; the policy answers whether to
 // compact now and records the outcome so the guard has a reference point.
+// `floorTokens`: Pi refuses a compaction ("session too small") when everything since the last one
+// fits in its `compaction.keepRecentTokens`, so the event trigger does not ask below that; Pi
+// estimates by chars/4 while the baseline is provider-measured, so the floor reduces but cannot
+// rule out that refusal.
 /**
  * @param {ReturnType<typeof normalizeConfig>['config']} config
- * @param {{ modelKey?: string | null, contextWindow?: number, reserveTokens?: number }} [options]
+ * @param {{ modelKey?: string | null, contextWindow?: number, reserveTokens?: number, floorTokens?: number }} [options]
  */
-export function createContextPolicy(config, { modelKey = null, contextWindow = Infinity, reserveTokens = 16384 } = {}) {
+export function createContextPolicy(config, { modelKey = null, contextWindow = Infinity, reserveTokens = 16384, floorTokens = 0 } = {}) {
   let resolved = resolveForModel(config, modelKey, contextWindow, reserveTokens);
   // `baseline` is the provider-measured context size the budget is counted from: prefix + brief +
   // the recent messages Pi kept, i.e. the state right after the last compaction. It is provisional
@@ -73,7 +77,7 @@ export function createContextPolicy(config, { modelKey = null, contextWindow = I
     setBaseline(tokens, 'turn-end');
     return true;
   };
-  const guard = (tokens) => state.baseline !== null && Number.isFinite(tokens) && tokens - state.baseline < resolved.minNewTokensBetweenCompactions;
+  const guard = (tokens) => state.baseline !== null && Number.isFinite(tokens) && tokens - state.baseline < Math.max(resolved.minNewTokensBetweenCompactions, floorTokens);
   // The prefix is about to differ: keep what was added since the baseline as carried growth.
   const invalidate = () => {
     if (state.baseline !== null && state.lastTokens !== null && !state.baselineProvisional) state.carriedGrowth = Math.max(0, state.lastTokens - state.baseline);

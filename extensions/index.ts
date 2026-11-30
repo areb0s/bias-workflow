@@ -52,6 +52,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
   let policy: Policy | null = null;
   let configProblems: string[] = [];
   let pendingEventCompaction = false;
+  let lastBriefKeptRecent = true; // whether the last brief we returned carried Pi's recent messages
   const launches = new Map<string, Launch>();
 
   function ensurePolicy(ctx: ExtensionContext): Policy {
@@ -60,7 +61,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     const settings = pi.getSettings() as { compaction?: { reserveTokens?: number } };
     const reserve = settings.compaction?.reserveTokens ?? 16384;
     const model = ctx.model;
-    if (!policy) policy = createContextPolicy(loaded.config, { modelKey: modelKeyOf(model), contextWindow: model?.contextWindow ?? Infinity, reserveTokens: reserve });
+    if (!policy) policy = createContextPolicy(loaded.config, { modelKey: modelKeyOf(model), contextWindow: model?.contextWindow ?? Infinity, reserveTokens: reserve, floorTokens: keepRecentTokens() });
     else policy.setModel(modelKeyOf(model), model?.contextWindow ?? Infinity);
     return policy;
   }
@@ -121,16 +122,20 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     const diag = (data: Record<string, unknown>) => { try { pi.appendEntry(ENTRY, { kind: "brief-diagnostic", ...data }); } catch { /* best effort */ } };
     if (!model) { diag({ problem: "no model for the brief" }); if (ctx.hasUI) ctx.ui.notify("bias-workflow: no model for the brief; default compaction", "warning"); return; }
     const { preparation, branchEntries, signal } = event;
+    // Which of our triggers this is decides whether Pi's recent messages are carried or briefed.
+    const keep = resolved.keepRecent[pendingEventCompaction ? "workflowRunCompleted" : "budget"];
     try {
-    const request = prepareBriefRequest({ preparation, branchEntries, resolved });
+    const request = prepareBriefRequest({ preparation, branchEntries, resolved, keepRecent: keep });
     const prompt = request.build(serializeConversation(convertToLlm(request.messages)));
     diag({ stage: "request", handoff: request.handoff.kind, candidates: request.candidates.length, promptChars: prompt.length, model: modelKeyOf(model) });
       const response = await ctx.modelRegistry.complete(model, { messages: [{ role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() }] }, { maxTokens: resolved.briefMaxTokens * 2, signal, cacheRetention: "none", sessionId: uuidv7() });
       const text = response.content.filter((c): c is { type: "text"; text: string } => c.type === "text").map((c) => c.text).join("\n");
       const accepted = acceptBrief(text, resolved);
       if (!accepted.ok) { diag({ problem: "brief rejected", problems: accepted.problems, stopReason: response.stopReason, textChars: text.length, head: text.slice(0, 300) }); if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief rejected (${accepted.problems.join("; ")}); default compaction`, "warning"); return; }
-      pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, harvest: request.harvest, briefTokens: accepted.tokens, tokensBefore: preparation.tokensBefore, reason: event.reason, model: modelKeyOf(model), tokensAfter: estimateAfterCompaction(accepted.brief!, keepRecentTokens()) });
-      return { compaction: { summary: accepted.brief!, firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore, usage: response.usage } };
+      pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, harvest: request.harvest, keptRecent: keep, keptMessagesBriefed: request.keptMessages, briefTokens: accepted.tokens, tokensBefore: preparation.tokensBefore, reason: event.reason, model: modelKeyOf(model), tokensAfter: estimateAfterCompaction(accepted.brief!, keep ? keepRecentTokens() : 0) });
+      lastBriefKeptRecent = keep;
+      // Pi records the id as given; null makes a compaction that keeps no preceding entries (typed as string, documented as nullable).
+      return { compaction: { summary: accepted.brief!, firstKeptEntryId: request.firstKeptEntryId as unknown as string, tokensBefore: preparation.tokensBefore, usage: response.usage } };
     } catch (error) {
       diag({ problem: "brief failed", error: error instanceof Error ? `${error.message}\n${error.stack ?? ""}`.slice(0, 1200) : String(error), aborted: signal.aborted });
       if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief failed (${error instanceof Error ? error.message : String(error)}); default compaction`, "warning");
@@ -142,7 +147,10 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     const p = ensurePolicy(ctx);
     const reason = pendingEventCompaction ? "workflow-run-completed" : event.reason === "manual" ? "manual" : "over-budget";
     pendingEventCompaction = false;
-    p.recordCompaction({ tokensAfter: estimateAfterCompaction(event.compactionEntry.summary, keepRecentTokens()), reason });
+    // A default (fallback) summary always uses Pi's cut; only our brief may have kept nothing.
+    const kept = event.fromExtension && !lastBriefKeptRecent ? 0 : keepRecentTokens();
+    lastBriefKeptRecent = true;
+    p.recordCompaction({ tokensAfter: estimateAfterCompaction(event.compactionEntry.summary, kept), reason });
     if (!event.fromExtension) pi.appendEntry(ENTRY, { kind: "default-summary", reason, tokensAfter: p.state.baseline });
   });
 

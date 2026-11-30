@@ -241,7 +241,40 @@ test('loadContextConfig: project file wins over user file, invalid JSON reported
   assert.ok(broken.problems[0].includes('bias-workflow.json'));
 });
 
-import { prepareBriefRequest, acceptBrief, estimateAfterCompaction, modelKeyOf } from '../src/context/hook.mjs';
+import { prepareBriefRequest, acceptBrief, estimateAfterCompaction, modelKeyOf, keptMessagesAfter } from '../src/context/hook.mjs';
+
+test('hook: keepRecent false briefs the messages Pi would have kept and keeps no preceding entries; per-trigger config', () => {
+  const { config, problems } = normalizeConfig({});
+  assert.deepEqual(config.keepRecent, { workflowRunCompleted: false, budget: true });
+  assert.deepEqual(problems, []);
+  assert.deepEqual(normalizeConfig({ keepRecent: { workflowRunCompleted: true } }).config.keepRecent, { workflowRunCompleted: true, budget: true });
+  assert.ok(normalizeConfig({ keepRecent: { budget: 'no' } }).problems.some((p) => p.includes('keepRecent.budget')));
+  const resolved = resolveForModel(config, 'p/m', 200000);
+  assert.deepEqual(resolved.keepRecent, config.keepRecent);
+  const msg = (role, text, ts) => ({ role, content: [{ type: 'text', text }], timestamp: ts });
+  const older = msg('user', '먼저 한 일', 1000), cutUser = msg('user', '최근 작업 시작', 2000), cutAsst = msg('assistant', '최근 결과', 3000), sys = msg('system', 'prompt', 2500);
+  const branchEntries = [
+    { type: 'message', id: 'a', timestamp: '1970-01-01T00:00:01.000Z', message: older },
+    { type: 'message', id: 'b', timestamp: '1970-01-01T00:00:02.000Z', message: cutUser },
+    { type: 'message', id: 's', timestamp: '1970-01-01T00:00:02.500Z', message: sys },
+    { type: 'message', id: 'c', timestamp: '1970-01-01T00:00:03.000Z', message: cutAsst },
+  ];
+  assert.deepEqual(keptMessagesAfter(branchEntries, 'b'), [cutUser, cutAsst]);
+  assert.deepEqual(keptMessagesAfter(branchEntries, 'zzz'), []);
+  const preparation = { messagesToSummarize: [older], turnPrefixMessages: [], previousSummary: undefined, tokensBefore: 50000, firstKeptEntryId: 'b' };
+  const carried = prepareBriefRequest({ preparation, branchEntries, resolved, keepRecent: true });
+  assert.deepEqual(carried.messages, [older]); assert.equal(carried.firstKeptEntryId, 'b'); assert.equal(carried.keptMessages, 0);
+  const briefed = prepareBriefRequest({ preparation, branchEntries, resolved, keepRecent: false });
+  assert.deepEqual(briefed.messages, [older, cutUser, cutAsst]); assert.equal(briefed.firstKeptEntryId, null); assert.equal(briefed.keptMessages, 2);
+  assert.equal(prepareBriefRequest({ preparation, branchEntries, resolved }).firstKeptEntryId, 'b'); // default carries
+  assert.equal(estimateAfterCompaction('x'.repeat(4000), 0), 9000 + 1000);
+  // The event trigger does not ask for a compaction below Pi's keep-recent floor (Pi would refuse: session too small).
+  const p = createContextPolicy(config, { modelKey: 'p/m', contextWindow: 200000, floorTokens: 20000 });
+  p.recordCompaction({ tokensAfter: 30000 });
+  p.onFirstResponse({ promptTokens: 60000 });
+  assert.equal(p.onWorkflowRunCompleted({ tokens: 60000 + 12000 }).reason, 'too-soon-after-compaction');
+  assert.equal(p.onWorkflowRunCompleted({ tokens: 60000 + 20000 }).trigger, true);
+});
 test('hook: transition harvests user messages outside the window; brief handoff carries no candidates; acceptance validates structure', () => {
   const { config } = normalizeConfig({});
   const resolved = resolveForModel(config, 'p/m', 200000);

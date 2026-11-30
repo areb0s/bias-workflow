@@ -27,9 +27,27 @@ function windowEntryIds(branchEntries, messages) {
   return ids;
 }
 
-// Build the model request for one compaction. `resolved` comes from resolveForModel().
-export function prepareBriefRequest({ preparation, branchEntries, resolved }) {
-  const messages = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages];
+// Messages Pi planned to keep (from its cut point to the end of the branch). Pi leaves them out of
+// `messagesToSummarize` because they would stay verbatim; when the hook keeps nothing they must
+// reach the brief instead, or the newest work is lost.
+export function keptMessagesAfter(branchEntries, firstKeptEntryId) {
+  const entries = branchEntries ?? [];
+  const start = entries.findIndex((e) => e.id === firstKeptEntryId);
+  if (start < 0) return [];
+  const out = [];
+  for (const e of entries.slice(start)) {
+    if (e.type === 'message' && e.message && e.message.role !== 'system') out.push(e.message);
+  }
+  return out;
+}
+
+// Build the model request for one compaction. `resolved` comes from resolveForModel(). `keepRecent`
+// false means the compaction keeps no preceding entries (firstKeptEntryId null for Pi), so the kept
+// messages join the brief input.
+export function prepareBriefRequest({ preparation, branchEntries, resolved, keepRecent = true }) {
+  const kept = keepRecent ? [] : keptMessagesAfter(branchEntries, preparation.firstKeptEntryId);
+  const messages = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages, ...kept];
+  const firstKeptEntryId = keepRecent ? preparation.firstKeptEntryId : null;
   const handoff = classifyHandoff(preparation.previousSummary);
   let candidates = [];
   let harvest = null;
@@ -39,7 +57,7 @@ export function prepareBriefRequest({ preparation, branchEntries, resolved }) {
     candidates = h.candidates;
     harvest = { total: h.total, dropped: h.dropped, tokensEst: h.tokensEst };
   }
-  return { messages, handoff, candidates, harvest, build: (conversationText) => buildBriefPrompt({ conversationText, previousHandoff: handoff, candidates, briefMaxTokens: resolved.briefMaxTokens }) };
+  return { messages, handoff, candidates, harvest, firstKeptEntryId, keptRecent: keepRecent, keptMessages: kept.length, build: (conversationText) => buildBriefPrompt({ conversationText, previousHandoff: handoff, candidates, briefMaxTokens: resolved.briefMaxTokens }) };
 }
 
 // Accept or refuse a generated brief. Refusal means the caller falls back to Pi's default summary.
@@ -51,7 +69,8 @@ export function acceptBrief(text, resolved) {
 }
 
 // Context size right after a compaction, for the consecutive-compaction guard (Pi reports null
-// until the next assistant response). `keepRecentTokens` is Pi's setting: what it left uncompacted.
+// until the next assistant response). `keepRecentTokens` is Pi's setting: what it left uncompacted
+// (0 when the hook kept nothing).
 export function estimateAfterCompaction(briefText, keepRecentTokens = PI_KEEP_RECENT_TOKENS_DEFAULT, prefixTokens = PREFIX_TOKENS_ESTIMATE) {
   return prefixTokens + estimateTokensFromText(briefText) + keepRecentTokens;
 }
