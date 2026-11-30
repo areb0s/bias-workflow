@@ -109,3 +109,12 @@ test('a provider failure mid-run is resubmitted once; a second failure blocks th
   assert.equal(r2.status,'blocked'); assert.equal(r2.failure.code,'candidate_blocked');
   assert.equal(r2.jobs.filter(j=>j.role==='implement' && j.reason==='provider_error').length,2);
 });
+test('an observation that cites a file outside the artifact is kept as text with a warning, never a block',async()=>{
+  const ctx=await setup({evaluator:'observation-outside'}); const result=await run(ctx);
+  assert.equal(result.status,'completed');
+  const e=alpha(result).evaluation;
+  assert.equal(e.observations.length,2); assert.equal(e.observations[0].unverifiedRef,true); assert.equal(e.observations[0].file,'behavior-work-0.stdout');
+  assert.equal(e.observations[1].unverifiedRef,undefined);
+  assert.ok(e.verification.items.some(i=>i.class==='warning:observation-ref-not-in-workspace'));
+  assert.equal(e.verdict,'pass');
+});

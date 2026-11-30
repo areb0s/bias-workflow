@@ -111,7 +111,7 @@ summary는 구현자의 설명이지 평가 근거를 대신하는 PASS가 아�
 "observations":[{"file":"unique.mjs","line":12,"severity":"likely","note":"Date.parse 롤오버로 2월 30일이 수용됨"}]
 ```
 
-- `severity`는 `certain|likely|possible`. 최대 32개. `file`(과 `line`)은 사본에 실제로 있어야 한다.
+- `severity`는 `certain|likely|possible`. 최대 32개. `file`(과 `line`)은 사본 파일을 가리켜야 한다. 사본 밖(예: 검사 출력 `held-out-0.stdout`)을 가리키면 텍스트로 보존하고 `unverifiedRef: true` + `warning:observation-ref-not-in-workspace`로 표시한다(차단하지 않는다; E2E run6).
 - observations는 verdict를 바꾸지 않는다. 평가 결과에 보존되고, 다음 라운드 evolve 요청의 `round.results[].observations`로 전달되며, `certain`이 아닌 항목은 `summary.json`의 `mainToVerify`에 올라 메인 세션이 직접 확인한다. 게이트 루프의 보정 실험(F/D lean, review-calibration)에서 reviewer의 "likely/possible" 지적이 숨은 검사가 놓친 실제 결함(불가능한 날짜, 지워진 테스트 파일 인용)을 잡았기 때문에 이 경로를 둔다.
 
 ## 3a. 검증 층 (엔진이 수행)

@@ -75,6 +75,7 @@ async function main() {
     // Candidate artifacts only (the baseline source says 'repeatedly scans'): an unknown baseline would block the run by design.
     if(mode==='uncovered-check' && !source.includes('repeatedly scans')) { const f=reply.findings.find(x=>x.requirementId==='constraint-1'); f.evidence=['check:behavior-work']; }
     if(mode==='uncovered-check-with-file' && !source.includes('repeatedly scans')) { const f=reply.findings.find(x=>x.requirementId==='constraint-1'); f.evidence=['unique.mjs','check:behavior-work']; }
+    if(mode==='observation-outside') reply.observations=[{file:'behavior-work-0.stdout',severity:'possible',note:'check output mentions a slow path'},{file:'unique.mjs',line:1,severity:'likely',note:'fine'}];
     if(mode==='bad-observation-line') reply.observations=[{file:'unique.mjs',line:9999,severity:'possible',note:'out of range'}];
     if(mode==='bad-evidence-line') reply.findings[0].evidence=['unique.mjs:9999'];
     const fresh=reply.findings.find(f=>f.requirementId==='fresh-output');

@@ -154,8 +154,15 @@ export async function runWorkflow({configFile,output,signal}) {
     }
     let reviewedVerdict=reviewed;
     if(downgraded>0 && reviewedVerdict==='pass') reviewedVerdict='unknown';
+    // Observations never decide the verdict, so a reference outside the workspace copy (e.g. a check
+    // output file, seen with Sonnet citing held-out-0.stdout) is kept as text and flagged, not blocked.
     const observations=reply.observations ?? [];
-    for(const o of observations) { const kept=await fileRef(o.line ? `${o.file}:${o.line}` : o.file,'observation'); if(o.line && kept===o.file) delete o.line; }
+    for(const o of observations) {
+      let inWorkspace=false;
+      try { relativeFile(o.file); inWorkspace=files.has(o.file); } catch { inWorkspace=false; }
+      if(!inWorkspace) { o.unverifiedRef=true; verified.items.push({class:'warning:observation-ref-not-in-workspace',detail:`observation cites ${o.file}${o.line ? ':'+o.line : ''}, which is not a file of the evaluated artifact; kept as text`}); continue; }
+      const kept=await fileRef(o.line ? `${o.file}:${o.line}` : o.file,'observation'); if(o.line && kept===o.file) delete o.line;
+    }
     await assertTree(workspace,manifest.digest,b.maxSnapshotBytes);
     await assertTree(artifact.path,artifact.digest,b.maxSnapshotBytes);
     const verdict=checkResults.some(c=>!c.passed) || reviewedVerdict==='fail' || verified.blocking.length>0 ? 'fail' : reviewedVerdict;
