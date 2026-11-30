@@ -117,6 +117,9 @@ export async function runWorkflow({configFile,output,signal}) {
     const reply=await job(config.evaluator,'evaluate',workspace,{spec:activeSpec,specDigest:digest(activeSpec),snapshotDigest:artifact.digest,evidenceRoot:root,measurements:{metrics,checks:checkResults},requirements:allRequirements(activeSpec)});
     const reviewed=reviewVerdict(reply,activeSpec,artifact.digest);
     const files=new Set(manifest.files.map(f=>f.path));
+    // File references: a missing file is fabricated evidence and blocks. A line beyond the end of an
+    // existing file is a reviewer slip (seen with Sonnet in the pricing E2E); the reference is kept at
+    // file level and reported as a warning so the main session knows the line was wrong.
     const lineCounts=new Map();
     const fileRef=async (value,label)=>{
       const ref=parseEvidenceRef(value);
@@ -124,8 +127,9 @@ export async function runWorkflow({configFile,output,signal}) {
       insist(files.has(ref.file),'invalid_evidence',`Missing reviewer ${label}: ${ref.file}`);
       if(ref.line!==null) {
         if(!lineCounts.has(ref.file)) lineCounts.set(ref.file,(await readFile(path.join(workspace,...ref.file.split('/')),'utf8')).split('\n').length);
-        insist(ref.line<=lineCounts.get(ref.file),'invalid_evidence',`Reviewer ${label} line out of range: ${value}`);
+        if(ref.line>lineCounts.get(ref.file)) { verified.items.push({class:'warning:evidence-line-out-of-range',detail:`reviewer ${label} ${value} points past the end of the file (${lineCounts.get(ref.file)} lines); kept as a file-level reference`}); return ref.file; }
       }
+      return value;
     };
     // Check citations: a passing check proves only the requirements it covers. A citation outside
     // that coverage is not fabrication (the check exists and passed), so it is dropped rather than
@@ -143,7 +147,7 @@ export async function runWorkflow({configFile,output,signal}) {
             if(!check.covers.includes(finding.requirementId)) { verified.items.push({class:'warning:uncovered-check-citation',detail:`finding ${finding.requirementId} cited check:${check.id}, which covers ${check.covers.join(', ')}; the citation was dropped`}); continue; }
           }
           kept.push(evidence);
-        } else { await fileRef(evidence,'evidence'); kept.push(evidence); }
+        } else kept.push(await fileRef(evidence,'evidence'));
       }
       if(finding.status==='pass' && kept.length===0) { finding.status='unknown'; finding.reason=`${finding.reason} [engine: the only evidence was a check that does not cover this requirement]`; downgraded++; }
       finding.evidence=kept;
@@ -151,7 +155,7 @@ export async function runWorkflow({configFile,output,signal}) {
     let reviewedVerdict=reviewed;
     if(downgraded>0 && reviewedVerdict==='pass') reviewedVerdict='unknown';
     const observations=reply.observations ?? [];
-    for(const o of observations) await fileRef(o.line ? `${o.file}:${o.line}` : o.file,'observation');
+    for(const o of observations) { const kept=await fileRef(o.line ? `${o.file}:${o.line}` : o.file,'observation'); if(o.line && kept===o.file) delete o.line; }
     await assertTree(workspace,manifest.digest,b.maxSnapshotBytes);
     await assertTree(artifact.path,artifact.digest,b.maxSnapshotBytes);
     const verdict=checkResults.some(c=>!c.passed) || reviewedVerdict==='fail' || verified.blocking.length>0 ? 'fail' : reviewedVerdict;

@@ -74,7 +74,10 @@ export function validateConfig(config) {
     keys(check, ['id', 'command', 'covers', 'metrics', 'verifierFiles'], 'check');
     insist(id(check.id), 'invalid_contract', 'Invalid check ID');
     command({command: check.command}, 'check');
-    insist(Array.isArray(check.covers) && check.covers.every(x => config.spec.core.requirements.some(r => r.id === x)), 'invalid_contract', 'Check coverage must name core requirements');
+    // A trusted check may cover core requirements and detail requirements (not the derived constraint-N
+    // items). Every core requirement still needs at least one check (enforced below).
+    const coverable = [...config.spec.core.requirements, ...config.spec.details].map(r => r.id);
+    insist(Array.isArray(check.covers) && check.covers.length > 0 && check.covers.every(x => coverable.includes(x)), 'invalid_contract', 'Check coverage must name core or detail requirements');
     insist(Array.isArray(check.metrics) && check.metrics.every(id) && unique(check.metrics), 'invalid_contract', 'Check metrics must be unique IDs');
     insist(Array.isArray(check.verifierFiles) && check.verifierFiles.length > 0 && check.verifierFiles.every(text), 'invalid_contract', 'Pin checker scripts/fixtures using verifierFiles');
   }

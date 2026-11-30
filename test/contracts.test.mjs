@@ -71,3 +71,8 @@ test('evidence references accept file or file:line; observations are typed and b
   assert.equal(reviewVerdict({...reply(),observations:[{file:'unique.mjs',line:3,severity:'likely',note:'x'}]},spec,snapshot),'pass');
   for(const observations of [[{file:'unique.mjs',severity:'maybe',note:'x'}],[{file:'unique.mjs',severity:'likely'}],[{file:'unique.mjs',line:0,severity:'likely',note:'x'}],[{file:'unique.mjs',severity:'likely',note:'x',extra:1}],'nope']) assert.throws(()=>reviewVerdict({...reply(),observations},spec,snapshot));
 });
+test('check coverage may name detail requirements, never derived constraints or unknown ids',()=>{
+  const config=clone(); config.spec.details=[{id:'extra-detail',text:'A detail the trusted check also exercises'}]; config.checks[0].covers.push('extra-detail');
+  assert.doesNotThrow(()=>validateConfig(config));
+  for(const bad of ['constraint-1','nope']) { const c=structuredClone(config); c.checks[0].covers.push(bad); assert.throws(()=>validateConfig(c),bad); }
+});

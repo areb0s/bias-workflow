@@ -99,7 +99,8 @@ summary는 구현자의 설명이지 평가 근거를 대신하는 PASS가 아�
 - core constraint와 새 상세 요구는 사본 파일을 근거로 따로 검토한다. 기본 검사 매핑만으로 자동 충족 처리하지 않는다.
 - 전체 PASS인데 finding에 FAIL/UNKNOWN이 있으면 차단한다.
 - 호스트 검사 FAIL은 모델 PASS로 덮을 수 없다.
-- 파일 근거는 `relative/file` 또는 `relative/file:LINE` 형식이다. 줄 번호가 있으면 사본의 실제 줄 수 안에 있어야 한다.
+- 파일 근거는 `relative/file` 또는 `relative/file:LINE` 형식이다. 줄 번호가 파일 끝을 넘으면 파일 단위 근거로 강등하고 `warning:evidence-line-out-of-range`로 기록한다(E2E run3에서 Sonnet이 43줄 파일의 45행을 인용). 없는 파일은 차단.
+- 검사의 `covers`는 core 요구와 상세 요구 id를 가리킬 수 있다(파생 `constraint-N`은 불가). core 요구는 전부 최소 한 검사가 덮어야 한다.
 - 근거 파일이 존재한다는 것은 그 주장 자체가 참이라는 완전한 증명이 아니다. 의미 판단 오류는 독립 평가의 잔여 위험이다.
 
 선택 필드 `observations`: 어떤 요구에도 속하지 않는 결함이나 평가자가 확정하지 못한 의심을 적는다.

@@ -59,9 +59,18 @@ test('reviewer observations with file:line evidence are validated, kept with the
   assert.equal(summary.mainToVerify.some(i=>i.kind==='observation' && i.severity==='certain'),false,'certain observations are not re-verification items');
   assert.ok(kinds.includes('verification-warning'),'no-test-evidence warning on the selected candidate is listed');
 });
-for(const mode of ['bad-observation-line','bad-evidence-line']) test(`${mode}: an out-of-range line reference cannot certify a result`,async()=>{
-  const ctx=await setup({evaluator:mode}); const result=await run(ctx);
-  assert.equal(result.status,'blocked'); assert.equal(result.failure.code,'invalid_evidence'); assert.equal(result.rounds[0].adopted,false);
+test('an out-of-range line reference is kept at file level with a warning; a missing file still blocks',async()=>{
+  const ctx=await setup({evaluator:'bad-evidence-line'}); const result=await run(ctx);
+  assert.equal(result.status,'completed');
+  const e=alpha(result).evaluation;
+  assert.deepEqual(e.findings[0].evidence,['unique.mjs']); assert.equal(e.findings[0].status,'pass');
+  assert.ok(e.verification.items.some(i=>i.class==='warning:evidence-line-out-of-range' && i.detail.includes('unique.mjs:9999')));
+  const obs=await setup({evaluator:'bad-observation-line'}); const r2=await run(obs);
+  assert.equal(r2.status,'completed'); assert.equal(alpha(r2).evaluation.observations[0].line,undefined);
+  const summary=JSON.parse(await readFile(path.join(obs.output,'summary.json'),'utf8'));
+  assert.ok(summary.mainToVerify.some(i=>i.kind==='verification-warning' && i.class==='warning:evidence-line-out-of-range'));
+  const missing=await setup({evaluator:'missing-evidence'}); const r3=await run(missing);
+  assert.equal(r3.status,'blocked'); assert.equal(r3.failure.code,'invalid_evidence');
 });
 test('a check cited for a requirement it does not cover is dropped: PASS without other evidence becomes unknown, the run is not blocked',async()=>{
   const ctx=await setup({evaluator:'uncovered-check'}); const result=await run(ctx);
