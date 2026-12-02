@@ -235,7 +235,9 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     description: "Run the bias-workflow engine on a workflow config (action run), list runs and the context policy state (status), or validate a config without running it (validate). `run` shows the user the agreement (intent, constraints, requirements, checks, objectives, budget, verification, roles) and needs their confirmation; the engine then runs detached and its bounded summary with `mainToVerify` arrives as a later message. Nothing is applied to the source by the engine.",
     promptSnippet: "Launch, validate or inspect bias-workflow runs from a config file",
     promptGuidelines: [
-      "Use bias_workflow when the user wants a task implemented and verified through the workflow (parallel candidates, trusted checks, transcript replay, cross-family review). Write the config file first, then call action run; the user confirms the agreement.",
+      "Use bias_workflow when the user wants a task implemented and verified through the workflow (parallel candidates, trusted checks, transcript replay, cross-family review).",
+      "Before writing the config, concretize the request. First investigate read-only: project instructions, current behavior, nearby code, owners and callers, prior decisions; answer from evidence everything that does not need the user's judgment. Then resolve the remaining decisions with the user one at a time, most fundamental first: desired user-visible behavior, source of truth, responsibility owner, acceptable failure or fallback, excluded scope. No batched or hypothetical questions; offer options only for a real trade-off.",
+      "Write the config (intent, constraints, mandatory requirements, details, checks, objectives, candidates, evaluator) only when no decision is open, then call action run. The agreement shows the user the full specification text; their confirmation is the approval, so the spec must be complete there, not summarized.",
       "When the run's summary arrives, verify every item in summary.mainToVerify yourself before reporting.",
     ],
     parameters: Type.Object({

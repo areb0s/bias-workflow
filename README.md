@@ -1,4 +1,4 @@
-# Bias Workflow v2
+# Bias Workflow
 
 **의도 중심의 발전 가능한 명세 → 실제 병렬 구현 → 독립 검증·성능 비교 → 선택적 통합 → 재검증·채택**을 수행하는 독립 Node.js 워크플로다.
 
@@ -7,7 +7,7 @@
 ## 빠른 확인
 
 ```bash
-cd v2
+cd bias-workflow
 npm test
 npm run check
 npm run demo
@@ -117,9 +117,18 @@ PowerShell에서는 `$env:V2_PI_CLI = 'C:\...\dist\bundle\cli.js'`로 설정한�
 
 `minImprovement`와 `maxRegression`은 **해당 지표 단위의 절대값**이다. 반복 측정의 원자료와 중앙값을 함께 보존한다. 통계적 유의성·환경 잡음 제거를 자동 보장하지 않으므로 실제 지연시간/처리량을 사용할 때 반복 수와 허용폭을 사전에 정해야 한다.
 
-## Pi 확장 (미등록)
+## Pi 세션에서의 사용
 
-`extensions/index.ts`가 `pi.extensions`로 선언되어 있다. 역할 둘: (1) compaction을 "다음 작업의 브리프"로 대체(`src/context/`, 절대 예산 기본 48K—compaction 직후 기준점(접두부+브리프+Pi가 남긴 최근 메시지; 첫 응답의 제공자 실측 프롬프트 크기에서 사용자 메시지 추정치를 뺀 값) 대비 **증가분**에 적용. 고정 접두부는 세지 않고 추정도 안 함; compaction 직후 크기도 추정하지 않고 첫 실측 전까지는 어떤 판단에도 쓰지 않음. 모델 전환·재시작 때는 그때까지의 증가분을 이월해 새 기준점을 재측정. 이월 메시지 크기는 Pi 설정 `compaction.keepRecentTokens`를 따름(이 패키지 설정 아님). 이월 여부는 트리거별 `keepRecent`로 정함: 기본 런 완료 트리거는 이월 없음(브리프만, Pi가 남기려던 메시지는 브리프 입력에 포함), 예산 트리거는 Pi 자름점 유지. Pi는 마지막 compaction 이후 내용이 `keepRecentTokens` 안에 들어가면 compaction을 거부("session too small")하므로 런 완료 트리거는 그 아래에서는 요청하지 않음. 모델별 덮어쓰기, 워크플로 완료 시 최우선 트리거; 실패하면 Pi 기본 요약), (2) 사용자는 `/bias-workflow run <config.json> [--output <dir>] [--yes]`, 모델은 `bias_workflow` 도구(`action: run|validate|status`)로 합의 요약을 사용자에게 보여 확인받은 후 엔진을 분리 실행하고 완료 시 `summary.json`을 세션에 전달(도구에는 `--yes`가 없고 UI 없이는 합의 텍스트만 반환하므로 모델이 합의를 건너뛸 수 없다). 메인은 대화에서 설정 JSON을 쓰고 도구를 부른다. 설정은 `<project>/.pi/bias-workflow.json` → `~/.pi/agent/bias-workflow.json`의 `context` 키(`budgetTokens`, `briefMaxTokens`, `minNewTokensBetweenCompactions`, `candidateMaxTokens`, `triggers{workflowRunCompleted,budget}`, `keepRecent{workflowRunCompleted,budget}`, `briefModel`, `modelOverrides{"provider/id":{budgetTokens,...}}`). 켜고 끄는 스위치는 패키지 등록 여부 하나다. 단독 확인은 별도 세션에서 `pi -e v2/extensions/index.ts`. 측정 근거는 `../v2/experiments/context-brief/results.md`.
+메인 세션의 흐름은 **구체화 → 설정 작성 → 합의 확인 → 분리 실행 → 결과 검증**이다. 엔진은 구현·검증·비교만 맡고, 의도 파악과 명세는 메인이 사용자와 함께 한다.
+
+1. **구체화(읽기 전용).** 프로젝트 지침, 현재 동작, 주변 코드, 소유자·호출자, 이전 결정을 먼저 조사해 사용자 판단이 필요 없는 질문은 증거로 답한다. 남은 결정은 가장 근본적인 것부터 **한 번에 하나씩** 사용자와 해결한다: 원하는 사용자 가시 동작, 진실의 원천, 책임 소유자, 허용되는 실패·생략·대체, 제외 범위. 묶음 질문·가정 질문은 하지 않고, 실제 트레이드오프가 있을 때만 선택지를 준다.
+2. **설정 작성.** 열린 결정이 없을 때 설정 JSON(의도·제약·필수 요구·상세·검사·목표·후보·평가자)을 쓴다. 구현 방법은 후보 모델에게 맡기고 명세에 지시하지 않는다.
+3. **합의 확인.** `bias_workflow` 도구(`action: run`) 또는 `/bias-workflow run <config.json>`이 합의문을 보여 준다. 합의문에는 제약·필수 요구·상세의 **본문 전체**와 검사·목표·예산·검증·역할이 있고, 사용자의 확인이 곧 명세 승인이다. 도구에는 `--yes`가 없고 UI 없이는 합의문만 반환하므로 모델이 이 단계를 건너뛸 수 없다.
+4. **분리 실행과 검증.** 엔진은 별도 프로세스로 돌고 완료 시 `summary.json`이 세션에 전달된다. 메인은 `mainToVerify`의 항목을 직접 확인한 뒤 보고한다. 원본에는 아무것도 적용되지 않는다.
+
+## Pi 확장
+
+`extensions/index.ts`가 `pi.extensions`로 선언되어 있고 전역 패키지로 등록되어 있다. 역할 둘: (1) compaction을 "다음 작업의 브리프"로 대체(`src/context/`, 절대 예산 기본 48K—compaction 직후 기준점(접두부+브리프+Pi가 남긴 최근 메시지; 첫 응답의 제공자 실측 프롬프트 크기에서 사용자 메시지 추정치를 뺀 값) 대비 **증가분**에 적용. 고정 접두부는 세지 않고 추정도 안 함; compaction 직후 크기도 추정하지 않고 첫 실측 전까지는 어떤 판단에도 쓰지 않음. 모델 전환·재시작 때는 그때까지의 증가분을 이월해 새 기준점을 재측정. 이월 메시지 크기는 Pi 설정 `compaction.keepRecentTokens`를 따름(이 패키지 설정 아님). 이월 여부는 트리거별 `keepRecent`로 정함: 기본 런 완료 트리거는 이월 없음(브리프만, Pi가 남기려던 메시지는 브리프 입력에 포함), 예산 트리거는 Pi 자름점 유지. Pi는 마지막 compaction 이후 내용이 `keepRecentTokens` 안에 들어가면 compaction을 거부("session too small")하므로 런 완료 트리거는 그 아래에서는 요청하지 않음. 모델별 덮어쓰기, 워크플로 완료 시 최우선 트리거; 실패하면 Pi 기본 요약), (2) 사용자는 `/bias-workflow run <config.json> [--output <dir>] [--yes]`, 모델은 `bias_workflow` 도구(`action: run|validate|status`)로 합의 요약을 사용자에게 보여 확인받은 후 엔진을 분리 실행하고 완료 시 `summary.json`을 세션에 전달(도구에는 `--yes`가 없고 UI 없이는 합의 텍스트만 반환하므로 모델이 합의를 건너뛸 수 없다). 메인은 대화에서 설정 JSON을 쓰고 도구를 부른다. 설정은 `<project>/.pi/bias-workflow.json` → `~/.pi/agent/bias-workflow.json`의 `context` 키(`budgetTokens`, `briefMaxTokens`, `minNewTokensBetweenCompactions`, `candidateMaxTokens`, `triggers{workflowRunCompleted,budget}`, `keepRecent{workflowRunCompleted,budget}`, `briefModel`, `modelOverrides{"provider/id":{budgetTokens,...}}`). 켜고 끄는 스위치는 패키지 등록 여부 하나다. 단독 확인은 별도 세션에서 `pi -e bias-workflow/extensions/index.ts`. 측정 근거는 `../v2/experiments/context-brief/results.md`.
 
 ## 증거와 메인 컨텍스트
 
