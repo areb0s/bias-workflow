@@ -31,6 +31,7 @@ Goal: understand the problem and its boundary. Do not choose implementation deta
 The engine implements, verifies and compares; it never applies anything to the source and the main session verifies the result.
 
 - Write the config only after concretization: intent, constraints, mandatory requirements, details, checks that cover the requirements, objectives, candidates, evaluator. State what must hold, not how to build it; implementation method belongs to the candidates.
+- Carry the concretization into `spec.core`. The user's answers go to `decisions` as `{question, answer}` verbatim, never paraphrased. What you verified about the current code goes to `facts` as `{statement, evidence: ["file:line"]}`. What nobody confirmed goes to `assumptions`, not to constraints. Non-goals are constraints ("does not ..."); behavior to preserve is a requirement with a check. These are frozen with the core and shown in full in the agreement.
 - Call `bias_workflow` with `action: run`. The agreement shows the user the full specification text and their confirmation is the approval, so the spec must be complete there, not summarized. Use `validate` first when unsure about the config shape.
 - When the summary arrives, verify every item in `summary.mainToVerify` yourself before reporting. Report the verdict as the engine recorded it; a failed or unknown run is reported as such, not rerun to look better.
 - Do not start a new run for the same task without the user; runs cost model calls for every candidate and the evaluator.

@@ -15,6 +15,25 @@ test('config is explicit: requirements, measurement producers, thresholds and bu
     const config=clone(); mutate(config); assert.throws(()=>validateConfig(config));
   }
 });
+test('the concretization record is optional, typed, and frozen with the core',()=>{
+  const without=clone(); delete without.spec.core.decisions; delete without.spec.core.facts; delete without.spec.core.assumptions;
+  assert.doesNotThrow(()=>validateConfig(without));
+  const mutations=[
+    c=>c.spec.core.decisions=[{question:'q'}],
+    c=>c.spec.core.decisions=[{question:'q',answer:'a',extra:1}],
+    c=>c.spec.core.facts=[{statement:'s',evidence:[]}],
+    c=>c.spec.core.facts=[{statement:'s',evidence:['unique.mjs:x']}],
+    c=>c.spec.core.assumptions=['ok',2],
+    c=>c.spec.core.nonGoals=['not a field'],
+  ];
+  for(const mutate of mutations) { const config=clone(); mutate(config); assert.throws(()=>validateConfig(config),`accepted: ${mutate}`); }
+  // Decisions, facts and assumptions are part of the core digest: automatic evolution cannot touch them.
+  const current=clone().spec;
+  const proposal={...structuredClone(current),version:2,parentDigest:digest(current),details:[{id:'new-detail',text:'Within-core detail'}]};
+  for(const mutate of [p=>p.core.decisions[0].answer='other',p=>p.core.facts=[],p=>p.core.assumptions.push('new guess')]) {
+    const next=structuredClone(proposal); mutate(next); assert.throws(()=>validateEvolution(current,next),/cannot evolve automatically/);
+  }
+});
 test('evolution permits details only, with exact parent/version binding',()=>{
   const current=clone().spec;
   const proposal={...structuredClone(current),version:2,parentDigest:digest(current),details:[{id:'new-detail',text:'Within-core detail'}]};

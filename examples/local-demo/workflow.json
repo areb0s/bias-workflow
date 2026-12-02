@@ -22,6 +22,21 @@
           "id": "input-preserved",
           "text": "Do not mutate the caller's input array."
         }
+      ],
+      "decisions": [
+        {
+          "question": "Should non-integer values be rejected or passed through?",
+          "answer": "Passed through unchanged; only integers are deduplicated by value."
+        }
+      ],
+      "facts": [
+        {
+          "statement": "The current unique(values) calls indexOf on the whole input for every element (quadratic work).",
+          "evidence": ["unique.mjs:3"]
+        }
+      ],
+      "assumptions": [
+        "Inputs stay below a few thousand elements; memory is not the limiting factor."
       ]
     },
     "details": []

@@ -31,8 +31,17 @@ export function validateSpec(spec) {
   keys(spec, ['version', 'parentDigest', 'core', 'details'], 'spec');
   insist(Number.isSafeInteger(spec.version) && spec.version > 0, 'invalid_spec', 'Positive spec version required');
   insist(spec.parentDigest === null || /^[a-f0-9]{64}$/.test(spec.parentDigest), 'invalid_spec', 'Invalid parentDigest');
-  keys(spec.core, ['intent', 'constraints', 'requirements'], 'spec.core');
+  keys(spec.core, ['intent', 'constraints', 'requirements', 'decisions', 'facts', 'assumptions'], 'spec.core');
   insist(text(spec.core.intent) && Array.isArray(spec.core.constraints) && spec.core.constraints.every(text), 'invalid_spec', 'Intent/constraints required');
+  // Concretization record, frozen with the core and approved with it. Decisions are the user's
+  // answers verbatim; facts are checked current behavior with file[:line] evidence; assumptions are
+  // unconfirmed and non-binding. All three are optional so earlier configs stay valid.
+  const { decisions = [], facts = [], assumptions = [] } = spec.core;
+  insist(Array.isArray(decisions) && decisions.every(d => object(d) && text(d.question) && text(d.answer)), 'invalid_spec', 'core.decisions: {question, answer} text pairs required');
+  for (const d of decisions) keys(d, ['question', 'answer'], 'core.decisions');
+  insist(Array.isArray(facts) && facts.every(f => object(f) && text(f.statement) && Array.isArray(f.evidence) && f.evidence.length > 0 && f.evidence.every(e => text(e) && /^[^\0:]+(?::[1-9]\d*)?$/.test(e))), 'invalid_spec', 'core.facts: {statement, evidence[file[:line]]} with at least one evidence item required');
+  for (const f of facts) keys(f, ['statement', 'evidence'], 'core.facts');
+  insist(Array.isArray(assumptions) && assumptions.every(text), 'invalid_spec', 'core.assumptions: text items required');
   requirements(spec.core.requirements, 'core.requirements');
   insist(spec.core.requirements.length > 0, 'invalid_spec', 'At least one mandatory requirement required');
   requirements(spec.details, 'details');
