@@ -236,8 +236,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     promptSnippet: "Launch, validate or inspect bias-workflow runs from a config file",
     promptGuidelines: [
       "Use bias_workflow when the user wants a task implemented and verified through the workflow (parallel candidates, trusted checks, transcript replay, cross-family review).",
-      "Before writing the config, concretize the request. First investigate read-only: project instructions, current behavior, nearby code, owners and callers, prior decisions; answer from evidence everything that does not need the user's judgment. Then resolve the remaining decisions with the user one at a time, most fundamental first: desired user-visible behavior, source of truth, responsibility owner, acceptable failure or fallback, excluded scope. No batched or hypothetical questions; offer options only for a real trade-off.",
-      "Write the config (intent, constraints, mandatory requirements, details, checks, objectives, candidates, evaluator) only when no decision is open, then call action run. The agreement shows the user the full specification text; their confirmation is the approval, so the spec must be complete there, not summarized.",
+      "Before writing the config, concretize the request with the user as the bias-workflow skill describes: investigate read-only first, then resolve the remaining decisions one at a time. Write the config only when no decision is open, then call action run. The agreement shows the user the full specification text; their confirmation is the approval, so the spec must be complete there, not summarized.",
       "When the run's summary arrives, verify every item in summary.mainToVerify yourself before reporting.",
     ],
     parameters: Type.Object({

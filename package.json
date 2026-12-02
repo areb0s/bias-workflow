@@ -5,9 +5,10 @@
   "type": "module",
   "description": "Intent-bound evolving specifications, parallel implementations, evidence-gated adoption, and brief-style context compaction for Pi",
   "keywords": ["pi-package", "pi", "extension", "workflow", "context"],
-  "files": ["extensions", "src", "README.md"],
+  "files": ["extensions", "skills", "src", "README.md"],
   "pi": {
-    "extensions": ["./extensions/index.ts"]
+    "extensions": ["./extensions/index.ts"],
+    "skills": ["./skills"]
   },
   "engines": {
     "node": ">=22.19.0"
