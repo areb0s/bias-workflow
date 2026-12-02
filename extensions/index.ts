@@ -38,7 +38,7 @@ const RESULT = "bias-workflow-result";
 type Policy = ReturnType<typeof createContextPolicy>;
 // Shape of a validated workflow config as far as the agreement summary needs it (contracts.mjs is JS).
 type WorkflowConfig = {
-  spec: { core: { intent: string; constraints: string[]; requirements: { id: string }[] }; details: { id: string }[] };
+  spec: { core: { intent: string; constraints: string[]; requirements: { id: string; text: string }[] }; details: { id: string; text: string }[] };
   checks: { id: string; covers: string[] }[];
   objectives: { metric: string; direction: string; minImprovement: number; maxRegression: number }[];
   candidates: { id: string; driver: { command: string[] } }[];
@@ -178,12 +178,15 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     const spec = config.spec;
     const models = [...config.candidates.map((c) => `${c.id}: ${c.driver.command.join(" ")}`), `evaluator: ${config.evaluator.command.join(" ")}`];
     const v = config.verification ?? {};
+    // The user approves the specification itself, so every requirement, constraint and detail is
+    // shown in full: an id list would make them approve text they have not read.
+    const list = (items: readonly { id: string; text: string }[]) => (items.length ? items.map((r) => `  - ${r.id}: ${r.text}`) : ["  (none)"]);
     return [
       `Config: ${configFile}`, `Output: ${output}`, "",
       `Intent: ${spec.core.intent}`,
-      `Constraints (${spec.core.constraints.length}): ${spec.core.constraints.join(" | ") || "(none)"}`,
-      `Requirements (${spec.core.requirements.length}): ${spec.core.requirements.map((r) => r.id).join(", ")}`,
-      `Details (${spec.details.length}): ${spec.details.map((r) => r.id).join(", ") || "(none)"}`,
+      `Constraints (${spec.core.constraints.length}):`, ...(spec.core.constraints.length ? spec.core.constraints.map((c) => `  - ${c}`) : ["  (none)"]),
+      `Requirements (${spec.core.requirements.length}):`, ...list(spec.core.requirements),
+      `Details (${spec.details.length}):`, ...list(spec.details),
       `Checks: ${config.checks.map((c) => `${c.id} covers ${c.covers.join("+")}`).join("; ")}`,
       `Objectives: ${config.objectives.map((o) => `${o.metric} ${o.direction} (min +${o.minImprovement}, max regression ${o.maxRegression})`).join("; ")}`,
       `Budget: rounds ${config.budget.rounds}, concurrency ${config.budget.concurrency}, job timeout ${config.budget.jobTimeoutMs} ms, repeats ${config.budget.measurementRepeats}`,
@@ -220,7 +223,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
       pendingEventCompaction = true;
     });
     child.unref();
-    return `bias-workflow: run ${id} started (pid ${record.pid ?? "?"}); output ${output}`;
+    return `bias-workflow: run ${id} started (pid ${record.pid ?? "?"}); output ${output}\nApproved agreement:\n${agreement}`;
   }
 
   // Model-callable entry. The main session writes the config (intent, constraints, requirements,
