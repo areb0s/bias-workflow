@@ -20,13 +20,7 @@
 export const DEFAULT_CONTEXT_CONFIG = Object.freeze({
   budgetTokens: 48000,
   briefMaxTokens: 4000,
-  minNewTokensBetweenCompactions: 8000,
   candidateMaxTokens: 6000,
-  triggers: Object.freeze({ workflowRunCompleted: true, budget: true }),
-  // Per trigger: carry Pi's recent messages (its `compaction.keepRecentTokens` cut) into the new
-  // context (true), or keep nothing and let the brief alone carry the work (false). A run that
-  // finished is a work boundary with its results on disk; a budget compaction happens mid-work.
-  keepRecent: Object.freeze({ workflowRunCompleted: false, budget: true }),
   briefModel: null, // "provider/modelId" to write briefs with; null = the session model
   modelOverrides: {},
 });
@@ -36,29 +30,13 @@ const isInt = (v) => Number.isSafeInteger(v) && v >= 0;
 // Merge a user config over the defaults; invalid fields fall back and are reported.
 export function normalizeConfig(raw = {}) {
   const problems = [];
-  const out = { ...DEFAULT_CONTEXT_CONFIG, triggers: { ...DEFAULT_CONTEXT_CONFIG.triggers }, keepRecent: { ...DEFAULT_CONTEXT_CONFIG.keepRecent }, modelOverrides: {} };
-  for (const key of ['budgetTokens', 'briefMaxTokens', 'minNewTokensBetweenCompactions', 'candidateMaxTokens']) {
+  const out = { ...DEFAULT_CONTEXT_CONFIG, modelOverrides: {} };
+  for (const key of ['budgetTokens', 'briefMaxTokens', 'candidateMaxTokens']) {
     if (raw[key] === undefined) continue;
     if (isInt(raw[key]) && raw[key] > 0) out[key] = raw[key]; else problems.push(`${key} must be a positive safe integer`);
   }
   if (raw.briefModel !== undefined && raw.briefModel !== null) {
     if (typeof raw.briefModel === 'string' && /^[^/\s]+\/[^\s]+$/.test(raw.briefModel)) out.briefModel = raw.briefModel; else problems.push('briefModel must be "provider/modelId" or null');
-  }
-  if (raw.triggers !== undefined) {
-    if (raw.triggers && typeof raw.triggers === 'object' && !Array.isArray(raw.triggers)) {
-      for (const key of ['workflowRunCompleted', 'budget']) {
-        if (raw.triggers[key] === undefined) continue;
-        if (typeof raw.triggers[key] === 'boolean') out.triggers[key] = raw.triggers[key]; else problems.push(`triggers.${key} must be a boolean`);
-      }
-    } else problems.push('triggers must be an object');
-  }
-  if (raw.keepRecent !== undefined) {
-    if (raw.keepRecent && typeof raw.keepRecent === 'object' && !Array.isArray(raw.keepRecent)) {
-      for (const key of ['workflowRunCompleted', 'budget']) {
-        if (raw.keepRecent[key] === undefined) continue;
-        if (typeof raw.keepRecent[key] === 'boolean') out.keepRecent[key] = raw.keepRecent[key]; else problems.push(`keepRecent.${key} must be a boolean`);
-      }
-    } else problems.push('keepRecent must be an object');
   }
   if (raw.modelOverrides !== undefined) {
     if (raw.modelOverrides && typeof raw.modelOverrides === 'object' && !Array.isArray(raw.modelOverrides)) {
@@ -91,10 +69,7 @@ export function resolveForModel(config, modelKey, contextWindow, reserveTokens =
     budgetLimitedByWindow: budget > ceiling,
     windowCeiling: ceiling,
     briefMaxTokens: o.briefMaxTokens ?? config.briefMaxTokens,
-    minNewTokensBetweenCompactions: config.minNewTokensBetweenCompactions,
     candidateMaxTokens: config.candidateMaxTokens,
-    triggers: { ...config.triggers },
-    keepRecent: { ...config.keepRecent },
     briefModel: config.briefModel,
   };
 }

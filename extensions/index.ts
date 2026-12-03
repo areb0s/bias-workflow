@@ -2,14 +2,15 @@
  * bias-workflow extension entry (v2).
  *
  * 1. Context policy: replaces Pi's accumulating compaction summary with a brief for the next unit
- *    of work (src/context/brief.mjs, prompt v3), triggered primarily when a workflow run completes and
- *    otherwise by an absolute token budget (default 48K, per-model overrides, consecutive-compaction
- *    guard). On any failure the handler returns nothing and Pi's default compaction runs.
+ *    of work (src/context/brief.mjs, prompt v3), triggered by an absolute token budget on growth since
+ *    the measured baseline (default 48K, per-model overrides). A finished run does not compact: the
+ *    main session judges its result with the conversation that produced the spec still in context.
+ *    On any failure the handler returns nothing and Pi's default compaction runs.
  * 2. Workflow launch: `/bias-workflow run <config.json> [--output <dir>]` (user) or the `bias_workflow`
  *    tool (model) validates the config, shows the agreement summary (intent, constraints,
  *    requirements, checks, objectives, budget, verification, models), asks the user for confirmation,
  *    then runs the engine detached. Completion posts the bounded summary (with `mainToVerify`) into
- *    the session and requests the brief compaction. The model can never skip the user's agreement:
+ *    the session. The model can never skip the user's agreement:
  *    the tool has no `--yes`, and without a UI it only returns the agreement text.
  *
  * Package on/off is the only switch: there is no `enabled` flag. Config: <project>/.pi/bias-workflow.json
@@ -26,7 +27,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { convertToLlm, serializeConversation } from "@earendil-works/pi-coding-agent";
 // Engine modules are plain ESM .mjs (tested without Pi); the extension is glue only.
 import { loadContextConfig, createContextPolicy } from "../src/context/policy.mjs";
-import { prepareBriefRequest, acceptBrief, modelKeyOf, promptTokensOf, userMessageText, PI_KEEP_RECENT_TOKENS_DEFAULT } from "../src/context/hook.mjs";
+import { prepareBriefRequest, acceptBrief, modelKeyOf, promptTokensOf, userMessageText } from "../src/context/hook.mjs";
 import { estimateTokensFromText } from "../src/context/brief.mjs";
 import { validateConfig } from "../src/contracts.mjs";
 
@@ -57,7 +58,6 @@ type Launch = { id: string; configFile: string; output: string; pid: number | nu
 export default function biasWorkflow(pi: ExtensionAPI): void {
   let policy: Policy | null = null;
   let configProblems: string[] = [];
-  let pendingEventCompaction = false;
   const launches = new Map<string, Launch>();
 
   function ensurePolicy(ctx: ExtensionContext): Policy {
@@ -66,15 +66,9 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     const settings = pi.getSettings() as { compaction?: { reserveTokens?: number } };
     const reserve = settings.compaction?.reserveTokens ?? 16384;
     const model = ctx.model;
-    if (!policy) policy = createContextPolicy(loaded.config, { modelKey: modelKeyOf(model), contextWindow: model?.contextWindow ?? Infinity, reserveTokens: reserve, floorTokens: keepRecentTokens() });
+    if (!policy) policy = createContextPolicy(loaded.config, { modelKey: modelKeyOf(model), contextWindow: model?.contextWindow ?? Infinity, reserveTokens: reserve });
     else policy.setModel(modelKeyOf(model), model?.contextWindow ?? Infinity);
     return policy;
-  }
-
-  // Pi's keep-recent setting: Pi refuses to compact below it, so the event trigger treats it as a floor.
-  function keepRecentTokens(): number {
-    const settings = pi.getSettings() as { compaction?: { keepRecentTokens?: number } };
-    return settings.compaction?.keepRecentTokens ?? PI_KEEP_RECENT_TOKENS_DEFAULT;
   }
 
   pi.on("session_start", (_event, ctx) => {
@@ -127,19 +121,16 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     const diag = (data: Record<string, unknown>) => { try { pi.appendEntry(ENTRY, { kind: "brief-diagnostic", ...data }); } catch { /* best effort */ } };
     if (!model) { diag({ problem: "no model for the brief" }); if (ctx.hasUI) ctx.ui.notify("bias-workflow: no model for the brief; default compaction", "warning"); return; }
     const { preparation, branchEntries, signal } = event;
-    // Which of our triggers this is decides whether Pi's recent messages are carried or briefed.
-    const keep = resolved.keepRecent[pendingEventCompaction ? "workflowRunCompleted" : "budget"];
     try {
-    const request = prepareBriefRequest({ preparation, branchEntries, resolved, keepRecent: keep });
+    const request = prepareBriefRequest({ preparation, branchEntries, resolved });
     const prompt = request.build(serializeConversation(convertToLlm(request.messages)));
     diag({ stage: "request", handoff: request.handoff.kind, candidates: request.candidates.length, promptChars: prompt.length, model: modelKeyOf(model) });
       const response = await ctx.modelRegistry.complete(model, { messages: [{ role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() }] }, { maxTokens: resolved.briefMaxTokens * 2, signal, cacheRetention: "none", sessionId: uuidv7() });
       const text = response.content.filter((c): c is { type: "text"; text: string } => c.type === "text").map((c) => c.text).join("\n");
       const accepted = acceptBrief(text, resolved);
       if (!accepted.ok) { diag({ problem: "brief rejected", problems: accepted.problems, stopReason: response.stopReason, textChars: text.length, head: text.slice(0, 300) }); if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief rejected (${accepted.problems.join("; ")}); default compaction`, "warning"); return; }
-      pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, harvest: request.harvest, keptRecent: keep, keptMessagesBriefed: request.keptMessages, briefTokens: accepted.tokens, tokensBefore: preparation.tokensBefore, reason: event.reason, model: modelKeyOf(model) });
-      // Pi records the id as given; null makes a compaction that keeps no preceding entries (typed as string, documented as nullable).
-      return { compaction: { summary: accepted.brief!, firstKeptEntryId: request.firstKeptEntryId as unknown as string, tokensBefore: preparation.tokensBefore, usage: response.usage } };
+      pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, harvest: request.harvest, briefTokens: accepted.tokens, tokensBefore: preparation.tokensBefore, reason: event.reason, model: modelKeyOf(model) });
+      return { compaction: { summary: accepted.brief!, firstKeptEntryId: request.firstKeptEntryId, tokensBefore: preparation.tokensBefore, usage: response.usage } };
     } catch (error) {
       diag({ problem: "brief failed", error: error instanceof Error ? `${error.message}\n${error.stack ?? ""}`.slice(0, 1200) : String(error), aborted: signal.aborted });
       if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief failed (${error instanceof Error ? error.message : String(error)}); default compaction`, "warning");
@@ -149,31 +140,21 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
 
   pi.on("session_compact", (event, ctx) => {
     const p = ensurePolicy(ctx);
-    const reason = pendingEventCompaction ? "workflow-run-completed" : event.reason === "manual" ? "manual" : "over-budget";
-    pendingEventCompaction = false;
+    const reason = event.reason === "manual" ? "manual" : "over-budget";
     p.recordCompaction({ reason });
     if (!event.fromExtension) pi.appendEntry(ENTRY, { kind: "default-summary", reason });
   });
 
-  // A compaction that failed or had nothing to compact (small session) consumes the pending event;
-  // otherwise every later idle point would request compaction again (seen in the RPC-driven test).
+  // A compaction that failed or had nothing to compact is recorded as evidence; nothing retries it.
   pi.on("session_compact_failed", (event) => {
-    const consumed = pendingEventCompaction;
-    pendingEventCompaction = false;
-    try { pi.appendEntry(ENTRY, { kind: "compaction-failed", reason: event.reason, errorMessage: event.errorMessage ?? null, aborted: event.aborted, fromExtension: event.fromExtension, consumedPendingEvent: consumed }); } catch { /* best effort */ }
+    try { pi.appendEntry(ENTRY, { kind: "compaction-failed", reason: event.reason, errorMessage: event.errorMessage ?? null, aborted: event.aborted, fromExtension: event.fromExtension }); } catch { /* best effort */ }
   });
 
-  // Budget safety net, and the deferred event trigger when a run finished while the agent was busy.
+  // The budget trigger: checked at every idle point.
   pi.on("agent_settled", (_event, ctx) => {
     if (!ctx.isIdle()) return;
     const p = ensurePolicy(ctx);
-    const usage = ctx.getContextUsage();
-    const tokens = usage?.tokens ?? null;
-    if (pendingEventCompaction) {
-      const d = p.onWorkflowRunCompleted({ tokens: tokens ?? Infinity });
-      if (d.trigger) { ctx.compact(); return; }
-      pendingEventCompaction = false;
-    }
+    const tokens = ctx.getContextUsage()?.tokens ?? null;
     if (tokens === null) return;
     const decision = p.onTokens({ tokens });
     if (decision.reason === "baseline-calibrated") { try { pi.appendEntry(ENTRY, { kind: "baseline", tokens: p.state.baseline, source: "turn-end", model: modelKeyOf(ctx.model) }); } catch { /* best effort */ } }
@@ -230,8 +211,6 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
       try { summary = JSON.parse(readFileSync(path.join(output, "summary.json"), "utf8")); } catch { /* engine blocked before writing a summary */ }
       const text = summary ? `bias-workflow run ${id} finished (exit ${code}). Summary (bounded; evidence in ${output}/result.json):\n${JSON.stringify(summary, null, 2)}` : `bias-workflow run ${id} ended with exit ${code} and no summary.json; inspect ${output}/events.jsonl.`;
       pi.sendMessage({ customType: RESULT, content: text, display: true, details: { id, output, exitCode: code, summary } }, { deliverAs: "followUp", triggerTurn: true });
-      // Unit of work changed: request the brief compaction (runs at the next idle point).
-      pendingEventCompaction = true;
     });
     child.unref();
     return `bias-workflow: run ${id} started (pid ${record.pid ?? "?"}); output ${output}\nApproved agreement:\n${agreement}`;
@@ -261,7 +240,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
         const runs = [...launches.values()].map((l) => ({ id: l.id, status: l.status, exitCode: l.exitCode, output: l.output, configFile: l.configFile, startedAt: l.startedAt }));
         const usage = ctx.getContextUsage()?.tokens ?? null;
         const base = p.state.baseline;
-        const text = [`context: budget ${p.resolved.budgetTokens} tokens of growth since the baseline (window-limited: ${p.resolved.budgetLimitedByWindow}); now ${usage ?? "unknown"}; baseline ${base ?? "none"}${p.state.baselineProvisional ? " (provisional)" : ` (${p.state.baselineSource})`}${p.state.carriedGrowth ? `, carried growth ${p.state.carriedGrowth}` : ""}${usage !== null && base !== null ? `, growth ${usage - base}` : ""}; compactions ${p.state.compactions}, last ${p.state.lastReason ?? "none"}, pending event ${pendingEventCompaction}`, ...runs.map((r) => `run ${r.id}: ${r.status}${r.exitCode === null ? "" : ` (exit ${r.exitCode})`} → ${r.output}`), ...(configProblems.length ? [`config problems: ${configProblems.join("; ")}`] : [])].join("\n");
+        const text = [`context: budget ${p.resolved.budgetTokens} tokens of growth since the baseline (window-limited: ${p.resolved.budgetLimitedByWindow}); now ${usage ?? "unknown"}; baseline ${base ?? "none"}${p.state.baselineProvisional ? " (provisional)" : ` (${p.state.baselineSource})`}${p.state.carriedGrowth ? `, carried growth ${p.state.carriedGrowth}` : ""}${usage !== null && base !== null ? `, growth ${usage - base}` : ""}; compactions ${p.state.compactions}, last ${p.state.lastReason ?? "none"}`, ...runs.map((r) => `run ${r.id}: ${r.status}${r.exitCode === null ? "" : ` (exit ${r.exitCode})`} → ${r.output}`), ...(configProblems.length ? [`config problems: ${configProblems.join("; ")}`] : [])].join("\n");
         return { content: [{ type: "text", text }], details: { runs, context: p.resolved, state: p.state } };
       }
       if (!params.configFile) return { content: [{ type: "text", text: `bias_workflow ${params.action}: configFile is required` }], details: {}, isError: true };
@@ -290,7 +269,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
       }
       if (sub === "status") {
         const p = ensurePolicy(ctx);
-        const lines = [`context: budget ${p.resolved.budgetTokens} (window-limited: ${p.resolved.budgetLimitedByWindow}), compactions ${p.state.compactions}, last ${p.state.lastReason ?? "none"}, pending event ${pendingEventCompaction}`];
+        const lines = [`context: budget ${p.resolved.budgetTokens} (window-limited: ${p.resolved.budgetLimitedByWindow}), compactions ${p.state.compactions}, last ${p.state.lastReason ?? "none"}`];
         for (const l of launches.values()) lines.push(`run ${l.id}: ${l.status}${l.exitCode === null ? "" : ` (exit ${l.exitCode})`} → ${l.output}`);
         if (configProblems.length) lines.push(`config problems: ${configProblems.join("; ")}`);
         ctx.ui.notify(lines.join("\n"), "info");

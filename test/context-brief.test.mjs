@@ -6,18 +6,22 @@ import { createContextPolicy, loadContextConfig } from '../src/context/policy.mj
 
 const goodBrief = BRIEF_SECTIONS.map((s) => `## ${s}\n- x`).join('\n');
 
-test('normalizeConfig: defaults, overrides, triggers and validation', () => {
-  const { config, problems } = normalizeConfig({ budgetTokens: 60000, triggers: { budget: false }, modelOverrides: { 'a/b': { budgetTokens: 24000 } } });
+test('normalizeConfig: defaults, overrides and validation; the budget is the only trigger', () => {
+  const { config, problems } = normalizeConfig({ budgetTokens: 60000, modelOverrides: { 'a/b': { budgetTokens: 24000 } } });
   assert.equal(config.budgetTokens, 60000);
   assert.equal(config.briefMaxTokens, DEFAULT_CONTEXT_CONFIG.briefMaxTokens);
   assert.equal('keepRecentTokens' in config, false);
-  assert.deepEqual(config.triggers, { workflowRunCompleted: true, budget: false });
+  assert.equal('triggers' in config, false);
+  assert.equal('keepRecent' in config, false);
   assert.deepEqual(config.modelOverrides, { 'a/b': { budgetTokens: 24000 } });
   assert.deepEqual(problems, []);
-  const bad = normalizeConfig({ budgetTokens: -1, briefMaxTokens: 10000, triggers: { budget: 'yes' }, modelOverrides: [] });
+  // Unknown keys from the removed run-completed trigger are ignored, not errors: the package switch is the only off.
+  const legacy = normalizeConfig({ triggers: { workflowRunCompleted: true, budget: false }, keepRecent: { budget: true }, minNewTokensBetweenCompactions: 8000 });
+  assert.deepEqual(legacy.problems, []);
+  assert.equal('triggers' in legacy.config, false);
+  const bad = normalizeConfig({ budgetTokens: -1, briefMaxTokens: 10000, modelOverrides: [] });
   assert.ok(bad.problems.some((p) => p.includes('budgetTokens')));
   assert.ok(!bad.problems.some((p) => p.includes('keepRecentTokens')));
-  assert.ok(bad.problems.some((p) => p.includes('triggers.budget')));
   assert.ok(bad.problems.some((p) => p.includes('modelOverrides must be an object')));
 });
 
@@ -121,14 +125,15 @@ test('harvestUserMessages: user text only, excluded ids, injected wrappers skipp
 });
 
 test('createContextPolicy: the budget is growth since a measured baseline, so the fixed prefix never counts', () => {
-  const { config } = normalizeConfig({ budgetTokens: 48000, minNewTokensBetweenCompactions: 8000 });
+  const { config } = normalizeConfig({ budgetTokens: 48000 });
   // The live session that looped: ~30-50K of fixed prefix behind claude-bridge, 69-75K total right after each compaction.
   const p = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 1000000 });
   // Session start: the first measurement is the baseline (prefix + first turn), no trigger.
   assert.equal(p.onTokens({ tokens: 60000 }).reason, 'baseline-calibrated');
   assert.equal(p.onTokens({ tokens: 100000 }).reason, 'under-budget');
   assert.equal(p.onTokens({ tokens: 108001 }).trigger, true);
-  p.recordCompaction({ reason: 'workflow-run-completed' });
+  p.recordCompaction({});
+  assert.equal(p.state.lastReason, 'over-budget');
   assert.equal(p.state.baselineProvisional, true);
   assert.equal(p.onTokens({ tokens: 75000 }).reason, 'baseline-calibrated');
   assert.equal(p.state.baseline, 75000);
@@ -153,7 +158,8 @@ test('createContextPolicy: the budget is growth since a measured baseline, so th
 test('createContextPolicy: first-response measurement excludes the user message and the first turn; growth is carried across a model switch and a restart', () => {
   const { config } = normalizeConfig({ budgetTokens: 48000 });
   const p = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 1000000 });
-  p.recordCompaction({ reason: 'workflow-run-completed' });
+  p.recordCompaction({ reason: 'manual' });
+  assert.equal(p.state.lastReason, 'manual');
   // Provider counted 69,000 for the first request: prefix + brief + kept + a 1,000-token user message.
   assert.equal(p.onFirstResponse({ promptTokens: 69000, userMessageTokens: 1000 }), 68000);
   assert.equal(p.state.baselineSource, 'first-response');
@@ -187,19 +193,12 @@ test('createContextPolicy: first-response measurement excludes the user message 
   assert.equal(small.onTokens({ tokens: 84000 }).reason, 'window-ceiling');
 });
 
-test('createContextPolicy: event trigger first, budget as safety net, guard applies to both', () => {
-  const { config } = normalizeConfig({ budgetTokens: 48000, minNewTokensBetweenCompactions: 8000 });
+test('createContextPolicy: the budget is the only trigger; nothing else exposes a compaction decision', () => {
+  const { config } = normalizeConfig({ budgetTokens: 48000 });
   const p = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 200000 });
   assert.equal(p.resolved.budgetTokens, 48000);
-  assert.deepEqual(p.onWorkflowRunCompleted({ tokens: 20000 }), { trigger: true, reason: 'workflow-run-completed' });
-  p.recordCompaction({});
-  assert.equal(p.state.compactions, 1);
-  assert.equal(p.state.lastReason, 'workflow-run-completed');
-  // First measurement after the compaction (16K) becomes the baseline; 0 new tokens: another event does not re-compact
-  assert.equal(p.onWorkflowRunCompleted({ tokens: 16000 }).reason, 'too-soon-after-compaction');
-  assert.equal(p.state.baseline, 16000);
-  assert.equal(p.onWorkflowRunCompleted({ tokens: 24000 }).trigger, true);
-  p.recordCompaction({});
+  assert.equal('onWorkflowRunCompleted' in p, false);
+  assert.equal('pendingEvent' in p.state, false);
   assert.equal(p.onTokens({ tokens: 20000 }).reason, 'baseline-calibrated');
   assert.equal(p.onTokens({ tokens: 60000 }).trigger, false);
   assert.equal(p.onTokens({ tokens: 68001 }).trigger, true);
@@ -213,10 +212,6 @@ test('createContextPolicy: event trigger first, budget as safety net, guard appl
   // window change re-resolves the budget
   p.setModel('x/tiny', 32000);
   assert.equal(p.resolved.budgetTokens, 32000 - 16384);
-  // disabled triggers
-  const off = createContextPolicy(normalizeConfig({ triggers: { workflowRunCompleted: false, budget: false } }).config);
-  assert.equal(off.onWorkflowRunCompleted({ tokens: 1 }).reason, 'event-trigger-disabled');
-  assert.equal(off.onTokens({ tokens: 1e6 }).reason, 'budget-trigger-disabled');
 });
 
 test('loadContextConfig: project file wins over user file, invalid JSON reported, defaults otherwise', () => {
@@ -241,38 +236,25 @@ test('loadContextConfig: project file wins over user file, invalid JSON reported
   assert.ok(broken.problems[0].includes('bias-workflow.json'));
 });
 
-import { prepareBriefRequest, acceptBrief, modelKeyOf, keptMessagesAfter } from '../src/context/hook.mjs';
+import { prepareBriefRequest, acceptBrief, modelKeyOf } from '../src/context/hook.mjs';
 
-test('hook: keepRecent false briefs the messages Pi would have kept and keeps no preceding entries; per-trigger config', () => {
+test('hook: the messages Pi keeps stay verbatim at its cut point; the brief covers only what precedes it', () => {
   const { config, problems } = normalizeConfig({});
-  assert.deepEqual(config.keepRecent, { workflowRunCompleted: false, budget: true });
   assert.deepEqual(problems, []);
-  assert.deepEqual(normalizeConfig({ keepRecent: { workflowRunCompleted: true } }).config.keepRecent, { workflowRunCompleted: true, budget: true });
-  assert.ok(normalizeConfig({ keepRecent: { budget: 'no' } }).problems.some((p) => p.includes('keepRecent.budget')));
   const resolved = resolveForModel(config, 'p/m', 200000);
-  assert.deepEqual(resolved.keepRecent, config.keepRecent);
   const msg = (role, text, ts) => ({ role, content: [{ type: 'text', text }], timestamp: ts });
-  const older = msg('user', '먼저 한 일', 1000), cutUser = msg('user', '최근 작업 시작', 2000), cutAsst = msg('assistant', '최근 결과', 3000), sys = msg('system', 'prompt', 2500);
+  const older = msg('user', '먼저 한 일', 1000), cutUser = msg('user', '최근 작업 시작', 2000), cutAsst = msg('assistant', '최근 결과', 3000);
   const branchEntries = [
     { type: 'message', id: 'a', timestamp: '1970-01-01T00:00:01.000Z', message: older },
     { type: 'message', id: 'b', timestamp: '1970-01-01T00:00:02.000Z', message: cutUser },
-    { type: 'message', id: 's', timestamp: '1970-01-01T00:00:02.500Z', message: sys },
     { type: 'message', id: 'c', timestamp: '1970-01-01T00:00:03.000Z', message: cutAsst },
   ];
-  assert.deepEqual(keptMessagesAfter(branchEntries, 'b'), [cutUser, cutAsst]);
-  assert.deepEqual(keptMessagesAfter(branchEntries, 'zzz'), []);
+  // Pi keeps 'b' onward verbatim; only 'a' is briefed.
   const preparation = { messagesToSummarize: [older], turnPrefixMessages: [], previousSummary: undefined, tokensBefore: 50000, firstKeptEntryId: 'b' };
-  const carried = prepareBriefRequest({ preparation, branchEntries, resolved, keepRecent: true });
-  assert.deepEqual(carried.messages, [older]); assert.equal(carried.firstKeptEntryId, 'b'); assert.equal(carried.keptMessages, 0);
-  const briefed = prepareBriefRequest({ preparation, branchEntries, resolved, keepRecent: false });
-  assert.deepEqual(briefed.messages, [older, cutUser, cutAsst]); assert.equal(briefed.firstKeptEntryId, null); assert.equal(briefed.keptMessages, 2);
-  assert.equal(prepareBriefRequest({ preparation, branchEntries, resolved }).firstKeptEntryId, 'b'); // default carries
-  // The event trigger does not ask for a compaction below Pi's keep-recent floor (Pi would refuse: session too small).
-  const p = createContextPolicy(config, { modelKey: 'p/m', contextWindow: 200000, floorTokens: 20000 });
-  p.recordCompaction({});
-  p.onFirstResponse({ promptTokens: 60000 });
-  assert.equal(p.onWorkflowRunCompleted({ tokens: 60000 + 12000 }).reason, 'too-soon-after-compaction');
-  assert.equal(p.onWorkflowRunCompleted({ tokens: 60000 + 20000 }).trigger, true);
+  const request = prepareBriefRequest({ preparation, branchEntries, resolved });
+  assert.deepEqual(request.messages, [older]);
+  assert.equal(request.firstKeptEntryId, 'b');
+  assert.equal('keptRecent' in request, false);
 });
 test('hook: transition harvests user messages outside the window; brief handoff carries no candidates; acceptance validates structure', () => {
   const { config } = normalizeConfig({});

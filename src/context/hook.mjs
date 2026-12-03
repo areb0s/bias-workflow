@@ -4,10 +4,6 @@
 import { buildBriefPrompt, classifyHandoff, validateBrief } from './brief.mjs';
 import { harvestUserMessages } from './harvest.mjs';
 
-// Pi's default for `compaction.keepRecentTokens` (docs/settings.md). Pi refuses to compact when
-// everything since the last compaction fits in it, so the event trigger uses it as a floor.
-export const PI_KEEP_RECENT_TOKENS_DEFAULT = 20000;
-
 export const modelKeyOf = (model) => (model ? `${model.provider}/${model.id}` : null);
 
 // Which entries are still in the window: identity with the prepared messages when possible,
@@ -25,27 +21,12 @@ function windowEntryIds(branchEntries, messages) {
   return ids;
 }
 
-// Messages Pi planned to keep (from its cut point to the end of the branch). Pi leaves them out of
-// `messagesToSummarize` because they would stay verbatim; when the hook keeps nothing they must
-// reach the brief instead, or the newest work is lost.
-export function keptMessagesAfter(branchEntries, firstKeptEntryId) {
-  const entries = branchEntries ?? [];
-  const start = entries.findIndex((e) => e.id === firstKeptEntryId);
-  if (start < 0) return [];
-  const out = [];
-  for (const e of entries.slice(start)) {
-    if (e.type === 'message' && e.message && e.message.role !== 'system') out.push(e.message);
-  }
-  return out;
-}
-
-// Build the model request for one compaction. `resolved` comes from resolveForModel(). `keepRecent`
-// false means the compaction keeps no preceding entries (firstKeptEntryId null for Pi), so the kept
-// messages join the brief input.
-export function prepareBriefRequest({ preparation, branchEntries, resolved, keepRecent = true }) {
-  const kept = keepRecent ? [] : keptMessagesAfter(branchEntries, preparation.firstKeptEntryId);
-  const messages = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages, ...kept];
-  const firstKeptEntryId = keepRecent ? preparation.firstKeptEntryId : null;
+// Build the model request for one compaction. `resolved` comes from resolveForModel(). The messages
+// Pi planned to keep (its `compaction.keepRecentTokens` cut) stay verbatim in the new context; the
+// brief covers everything before the cut.
+export function prepareBriefRequest({ preparation, branchEntries, resolved }) {
+  const messages = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages];
+  const firstKeptEntryId = preparation.firstKeptEntryId;
   const handoff = classifyHandoff(preparation.previousSummary);
   let candidates = [];
   let harvest = null;
@@ -55,7 +36,7 @@ export function prepareBriefRequest({ preparation, branchEntries, resolved, keep
     candidates = h.candidates;
     harvest = { total: h.total, dropped: h.dropped, tokensEst: h.tokensEst };
   }
-  return { messages, handoff, candidates, harvest, firstKeptEntryId, keptRecent: keepRecent, keptMessages: kept.length, build: (conversationText) => buildBriefPrompt({ conversationText, previousHandoff: handoff, candidates, briefMaxTokens: resolved.briefMaxTokens }) };
+  return { messages, handoff, candidates, harvest, firstKeptEntryId, build: (conversationText) => buildBriefPrompt({ conversationText, previousHandoff: handoff, candidates, briefMaxTokens: resolved.briefMaxTokens }) };
 }
 
 // Accept or refuse a generated brief. Refusal means the caller falls back to Pi's default summary.
