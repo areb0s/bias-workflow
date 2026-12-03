@@ -11,8 +11,9 @@
  *    does not compact: the main session judges its result with the conversation that produced the
  *    spec still in context. On any failure the handler returns nothing and Pi's default compaction runs.
  *    Pi redraws the chat from the model's context after a compaction, so a brief-only compaction
- *    leaves the screen empty; a display-only card (a custom entry, never sent to the model) keeps
- *    the last turns readable there.
+ *    leaves the screen empty; a display-only custom entry (never sent to the model, never read by
+ *    a later brief) redraws the last turns there with Pi's own chat components, closed by a
+ *    `compact` rule.
  * 2. Workflow launch: `/bias-workflow run <config.json> [--output <dir>]` (user) or the `bias_workflow`
  *    tool (model) validates the config, shows the agreement summary (intent, constraints,
  *    requirements, checks, objectives, budget, verification, models), asks the user for confirmation,
@@ -31,8 +32,8 @@ import { fileURLToPath } from "node:url";
 import { uuidv7 } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { convertToLlm, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
-import { Box, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
+import { AssistantMessageComponent, convertToLlm, getMarkdownTheme, UserMessageComponent } from "@earendil-works/pi-coding-agent";
+import { type Component, Container, Spacer } from "@earendil-works/pi-tui";
 // Engine modules are plain ESM .mjs (tested without Pi); the extension is glue only.
 import { loadContextConfig, createContextPolicy } from "../src/context/policy.mjs";
 import { prepareBriefRequest, acceptBrief, modelKeyOf, outputLimitFor, promptTokensOf, recentTurns, userMessageText } from "../src/context/hook.mjs";
@@ -63,6 +64,19 @@ type WorkflowConfig = {
   verification?: Record<string, unknown>;
 };
 type Launch = { id: string; configFile: string; output: string; pid: number | null; startedAt: string; status: "running" | "completed" | "failed"; exitCode: number | null };
+
+// A full-width rule with a centred ASCII label: `──────── compact ────────`.
+function labelledRule(label: string, color: (text: string) => string): Component {
+  return {
+    render(width) {
+      const room = Math.max(0, width - 2);
+      const middle = room >= label.length + 4 ? ` ${label} ` : "";
+      const left = Math.floor((room - middle.length) / 2);
+      return [` ${color("─".repeat(left) + middle + "─".repeat(room - middle.length - left))}`];
+    },
+    invalidate() {},
+  };
+}
 
 export default function biasWorkflow(pi: ExtensionAPI): void {
   let policy: Policy | null = null;
@@ -161,28 +175,32 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     const reason = event.reason === "manual" ? "manual" : "over-budget";
     p.recordCompaction({ reason });
     if (!event.fromExtension) pi.appendEntry(ENTRY, { kind: "default-summary", reason });
-    // The card holds copies of the text: the renderer gets the entry alone, not the session.
+    // The entry holds copies of the text: the renderer gets the entry alone, not the session.
     try {
       const turns = recentTurns(ctx.sessionManager.getBranch(), event.compactionEntry.firstKeptEntryId);
       if (turns.length) pi.appendEntry(EARLIER, { turns });
     } catch { /* display only */ }
   });
 
-  // The conversation the compaction took off the screen. Collapsed it is one line.
-  pi.registerEntryRenderer<{ turns: { user: string; assistant: string }[] }>(EARLIER, (entry, { expanded, keyHint }, theme) => {
+  // The conversation the compaction took off the screen, drawn the way Pi draws live chat (same
+  // components, same spacing), then a rule marking where the compaction happened. Always in full:
+  // it stands in for the chat, so there is no collapsed form.
+  pi.registerEntryRenderer<{ turns: { user: string; assistant: string }[] }>(EARLIER, (entry, _options, theme) => {
     const turns = entry.data?.turns ?? [];
     if (!turns.length) return undefined;
-    const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text));
-    const count = `${turns.length} ${turns.length === 1 ? "turn" : "turns"} before the compaction, shown here only`;
-    box.addChild(new Text(`${theme.fg("customMessageLabel", theme.bold("[earlier conversation]"))} ${theme.fg("customMessageText", count)}${expanded ? "" : ` (${keyHint("app.tools.expand", "to expand")})`}`, 0, 0));
-    if (!expanded) return box;
+    const chat = new Container();
     for (const turn of turns) {
-      box.addChild(new Spacer(1));
-      if (turn.user) box.addChild(new Text(`${theme.fg("accent", theme.bold("You"))}\n${turn.user}`, 0, 0));
-      if (turn.user && turn.assistant) box.addChild(new Spacer(1));
-      if (turn.assistant) box.addChild(new Markdown(turn.assistant, 0, 0, getMarkdownTheme(), { color: (text) => theme.fg("customMessageText", text) }));
+      if (turn.user) {
+        // Pi puts a blank line before a user message unless the chat is empty; the host already adds one before the entry.
+        if (chat.children.length) chat.addChild(new Spacer(1));
+        chat.addChild(new UserMessageComponent(turn.user, getMarkdownTheme()));
+      }
+      // The component reads `content` and `stopReason` only; the stored turn has no other message fields.
+      if (turn.assistant) chat.addChild(new AssistantMessageComponent({ role: "assistant", content: [{ type: "text", text: turn.assistant }], stopReason: "stop" } as ConstructorParameters<typeof AssistantMessageComponent>[0], false, getMarkdownTheme()));
     }
-    return box;
+    chat.addChild(new Spacer(1));
+    chat.addChild(labelledRule("compact", (text) => theme.fg("dim", text)));
+    return chat;
   });
 
   // A compaction that failed or had nothing to compact is recorded as evidence; nothing retries it.

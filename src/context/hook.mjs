@@ -93,7 +93,7 @@ export function userMessageText(message) {
   return Array.isArray(c) ? c.filter((p) => p && p.type === 'text').map((p) => p.text ?? '').join('\n') : '';
 }
 
-// The conversation a compaction removes from the screen, for the display-only card: the last `turns`
+// The conversation a compaction removes from the screen, for the display-only entry: the last `turns`
 // user messages before `firstKeptEntryId` (the compaction's own id when nothing is kept), each with
 // the last assistant text that followed it. Tool calls, tool results and thinking are left out.
 export function recentTurns(branchEntries, firstKeptEntryId, turns = 10) {
