@@ -236,25 +236,33 @@ test('loadContextConfig: project file wins over user file, invalid JSON reported
   assert.ok(broken.problems[0].includes('bias-workflow.json'));
 });
 
-import { prepareBriefRequest, acceptBrief, modelKeyOf } from '../src/context/hook.mjs';
+import { prepareBriefRequest, acceptBrief, modelKeyOf, keptMessagesAfter } from '../src/context/hook.mjs';
 
-test('hook: the messages Pi keeps stay verbatim at its cut point; the brief covers only what precedes it', () => {
+test('hook: nothing is carried; the messages Pi would have kept join the brief input', () => {
   const { config, problems } = normalizeConfig({});
   assert.deepEqual(problems, []);
   const resolved = resolveForModel(config, 'p/m', 200000);
   const msg = (role, text, ts) => ({ role, content: [{ type: 'text', text }], timestamp: ts });
-  const older = msg('user', '먼저 한 일', 1000), cutUser = msg('user', '최근 작업 시작', 2000), cutAsst = msg('assistant', '최근 결과', 3000);
+  const older = msg('user', '먼저 한 일', 1000), cutUser = msg('user', '최근 작업 시작', 2000), cutAsst = msg('assistant', '최근 결과', 3000), sys = msg('system', 'prompt', 2500);
   const branchEntries = [
     { type: 'message', id: 'a', timestamp: '1970-01-01T00:00:01.000Z', message: older },
     { type: 'message', id: 'b', timestamp: '1970-01-01T00:00:02.000Z', message: cutUser },
+    { type: 'message', id: 's', timestamp: '1970-01-01T00:00:02.500Z', message: sys },
     { type: 'message', id: 'c', timestamp: '1970-01-01T00:00:03.000Z', message: cutAsst },
   ];
-  // Pi keeps 'b' onward verbatim; only 'a' is briefed.
+  assert.deepEqual(keptMessagesAfter(branchEntries, 'b'), [cutUser, cutAsst]);
+  assert.deepEqual(keptMessagesAfter(branchEntries, 'zzz'), []);
+  // Pi planned to keep 'b' onward; the hook briefs them too and keeps no preceding entry.
   const preparation = { messagesToSummarize: [older], turnPrefixMessages: [], previousSummary: undefined, tokensBefore: 50000, firstKeptEntryId: 'b' };
   const request = prepareBriefRequest({ preparation, branchEntries, resolved });
-  assert.deepEqual(request.messages, [older]);
-  assert.equal(request.firstKeptEntryId, 'b');
-  assert.equal('keptRecent' in request, false);
+  assert.deepEqual(request.messages, [older, cutUser, cutAsst]);
+  assert.equal(request.firstKeptEntryId, null);
+  assert.equal(request.keptMessages, 2);
+  // No kept span (cut id unknown): the brief input is just what Pi handed over.
+  const none = prepareBriefRequest({ preparation: { ...preparation, firstKeptEntryId: 'zzz' }, branchEntries, resolved });
+  assert.deepEqual(none.messages, [older]);
+  assert.equal(none.firstKeptEntryId, null);
+  assert.equal(none.keptMessages, 0);
 });
 test('hook: transition harvests user messages outside the window; brief handoff carries no candidates; acceptance validates structure', () => {
   const { config } = normalizeConfig({});

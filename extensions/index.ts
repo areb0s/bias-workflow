@@ -3,9 +3,10 @@
  *
  * 1. Context policy: replaces Pi's accumulating compaction summary with a brief for the next unit
  *    of work (src/context/brief.mjs, prompt v3), triggered by an absolute token budget on growth since
- *    the measured baseline (default 48K, per-model overrides). A finished run does not compact: the
- *    main session judges its result with the conversation that produced the spec still in context.
- *    On any failure the handler returns nothing and Pi's default compaction runs.
+ *    the measured baseline (default 48K, per-model overrides). The new context is the brief alone:
+ *    the messages Pi would have kept verbatim go into the brief input instead. A finished run does
+ *    not compact: the main session judges its result with the conversation that produced the spec
+ *    still in context. On any failure the handler returns nothing and Pi's default compaction runs.
  * 2. Workflow launch: `/bias-workflow run <config.json> [--output <dir>]` (user) or the `bias_workflow`
  *    tool (model) validates the config, shows the agreement summary (intent, constraints,
  *    requirements, checks, objectives, budget, verification, models), asks the user for confirmation,
@@ -129,8 +130,9 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
       const text = response.content.filter((c): c is { type: "text"; text: string } => c.type === "text").map((c) => c.text).join("\n");
       const accepted = acceptBrief(text, resolved);
       if (!accepted.ok) { diag({ problem: "brief rejected", problems: accepted.problems, stopReason: response.stopReason, textChars: text.length, head: text.slice(0, 300) }); if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief rejected (${accepted.problems.join("; ")}); default compaction`, "warning"); return; }
-      pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, harvest: request.harvest, briefTokens: accepted.tokens, tokensBefore: preparation.tokensBefore, reason: event.reason, model: modelKeyOf(model) });
-      return { compaction: { summary: accepted.brief!, firstKeptEntryId: request.firstKeptEntryId, tokensBefore: preparation.tokensBefore, usage: response.usage } };
+      pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, harvest: request.harvest, keptMessagesBriefed: request.keptMessages, briefTokens: accepted.tokens, tokensBefore: preparation.tokensBefore, reason: event.reason, model: modelKeyOf(model) });
+      // Pi records the id as given; null makes a compaction that keeps no preceding entries (typed as string, documented as nullable).
+      return { compaction: { summary: accepted.brief!, firstKeptEntryId: request.firstKeptEntryId as unknown as string, tokensBefore: preparation.tokensBefore, usage: response.usage } };
     } catch (error) {
       diag({ problem: "brief failed", error: error instanceof Error ? `${error.message}\n${error.stack ?? ""}`.slice(0, 1200) : String(error), aborted: signal.aborted });
       if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief failed (${error instanceof Error ? error.message : String(error)}); default compaction`, "warning");
