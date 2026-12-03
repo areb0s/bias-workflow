@@ -14,6 +14,12 @@
 // prompt v3: (a) at the transition from a Pi summary the first brief had no user sentences to carry, so
 // older constraints were lost; (b) the constraints section collected one-off go-aheads and questions.
 //
+// Prompt v4 matches the paper's author: the brief is written by the model that did the work, as its
+// next turn in the live conversation (same system prompt, tools and messages), not by a separate call
+// that reads a serialized transcript as history. The paper's harness also tells the writer what
+// persists across the reset; here that is files, run directories and bias-memory memories, and the
+// memory ids recalled into the conversation are pointer targets (sessions showed briefs dropping them).
+//
 // This module is pure: prompt construction and brief validation. Budget/trigger state lives in
 // policy.mjs; user-message harvesting for the transition lives in harvest.mjs.
 
@@ -21,7 +27,6 @@ export const DEFAULT_CONTEXT_CONFIG = Object.freeze({
   budgetTokens: 24000,
   briefMaxTokens: 4000,
   candidateMaxTokens: 6000,
-  briefModel: null, // "provider/modelId" to write briefs with; null = the session model
   modelOverrides: {},
 });
 
@@ -35,9 +40,7 @@ export function normalizeConfig(raw = {}) {
     if (raw[key] === undefined) continue;
     if (isInt(raw[key]) && raw[key] > 0) out[key] = raw[key]; else problems.push(`${key} must be a positive safe integer`);
   }
-  if (raw.briefModel !== undefined && raw.briefModel !== null) {
-    if (typeof raw.briefModel === 'string' && /^[^/\s]+\/[^\s]+$/.test(raw.briefModel)) out.briefModel = raw.briefModel; else problems.push('briefModel must be "provider/modelId" or null');
-  }
+  // `briefModel` (a separate writer) was removed: the author of the brief is the session model.
   if (raw.modelOverrides !== undefined) {
     if (raw.modelOverrides && typeof raw.modelOverrides === 'object' && !Array.isArray(raw.modelOverrides)) {
       for (const [model, o] of Object.entries(raw.modelOverrides)) {
@@ -70,7 +73,6 @@ export function resolveForModel(config, modelKey, contextWindow, reserveTokens =
     windowCeiling: ceiling,
     briefMaxTokens: o.briefMaxTokens ?? config.briefMaxTokens,
     candidateMaxTokens: config.candidateMaxTokens,
-    briefModel: config.briefModel,
   };
 }
 
@@ -89,7 +91,7 @@ export function shouldTrigger({ tokens, baseline = null, budgetTokens, windowCei
 }
 
 export const BRIEF_SECTIONS = ['Task', 'User constraints', 'State', 'Plan and completion criteria', 'Open decisions', 'Pointers'];
-export const BRIEF_PROMPT_VERSION = 3;
+export const BRIEF_PROMPT_VERSION = 4;
 
 // A previous handoff is a brief when it carries our section headings in order; anything else (Pi's
 // summary, a foreign extension's text) is treated as a summary whose constraint wording is not the user's.
@@ -112,25 +114,30 @@ export function extractConstraints(briefText) {
   return m[1].split('\n').map((l) => /^- "(.*)"\s*$/.exec(l)).filter(Boolean).map((x) => x[1]);
 }
 
-// The brief format. Replaces Pi's summary prompt entirely (not appended).
+// The handoff instruction, delivered as the last user message of the live conversation. The model that
+// did the work answers it with the brief as its next turn. Replaces Pi's summary prompt entirely.
 export function briefInstructions({ briefMaxTokens, handoff = { kind: 'none' }, hasCandidates = false }) {
   const words = Math.round(briefMaxTokens * 0.7);
-  const sources = ['every user message in the conversation'];
+  const sources = ['every user message in this conversation'];
   if (hasCandidates) sources.push('the earlier user messages in <user-messages>');
   if (handoff.kind === 'brief') sources.push('the "User constraints" section of the previous brief');
   const handoffRule = handoff.kind === 'brief'
-    ? 'A previous brief is provided in <previous-brief>. Every quote in its "User constraints" section stays, unchanged, unless a later user message explicitly withdraws it (then keep the withdrawing sentence instead). Everything else in the previous brief is re-selected from scratch: keep what the next work still needs, drop finished or superseded items.'
+    ? 'Your previous brief is provided in <previous-brief>. Every quote in its "User constraints" section stays, unchanged, unless a later user message explicitly withdraws it (then keep the withdrawing sentence instead). Everything else in the previous brief is re-selected from scratch: keep what the next work still needs, drop finished or superseded items.'
     : handoff.kind === 'summary'
       ? 'The previous handoff in <previous-summary> was written by a different process and is NOT a brief: its statements about user constraints are paraphrases, not the user\'s words. Use it for state, decisions and pointers only. Rebuild "User constraints" from user messages. When the summary states a constraint and no user sentence for it is available, add the line `- (summary) [the summary\'s wording]` so it is not lost; replace it with the user\'s sentence whenever one appears.'
       : 'There is no previous handoff.';
-  return `The messages above are the conversation so far. Write a BRIEF for the next unit of work, not a summary of what happened. Another model will continue the work from this brief plus the files, run directories and memory it points to. It will not see the conversation.
+  return `Stop work. Write only a handoff BRIEF for yourself; do not call tools and do not run commands. This conversation will reset to the system prompt plus this brief, and nothing else from it survives. Files on disk, run directories and bias-memory memories stay available after the reset and can be read again; anything you know only from this conversation must be in the brief or pointed to by it.
+
+Write a brief for the next unit of work, not a summary of what happened. You wrote the assistant turns above: record what you are doing, what you intend, and your next steps as they are, not as a reconstruction.
 
 Rules:
 - Select what the next work needs. Leave out history that is not needed to continue. Do not narrate.
 - User constraints are STANDING instructions the USER wrote (role: user) that keep governing the work after the current step: rules, prohibitions, priorities, preferences, style, scope limits, and decisions that settle a question. NOT constraints: a bare go-ahead or retry ("proceed", "again", "ok", a single letter), greetings, the user's questions (answered ones go under "Decided", open ones under "Waiting on user"), and the request that is the current task (it goes under "Task"). A sentence belongs under constraints only if it would still bind the work after the current task is finished.
 - Sources for constraints: ${sources.join('; ')}. Copy each constraint sentence EXACTLY as the user wrote it, in the user's language, in quotation marks, one per line, oldest first. When a user message mixes a constraint with other text, quote only the constraint sentence(s) as a contiguous substring. Do not translate, shorten, merge or restate. A constraint that is only paraphrased counts as lost. Instruction files such as AGENTS.md are pointers, not user constraints.
 - ${handoffRule}
-- Preserve exact file paths, identifiers, hashes, numbers, commands and error messages.
+- Preserve exact file paths, identifiers, hashes, numbers, commands and error messages. Separate observed results from unverified ideas.
+- Memories: every bias-memory memory recalled into this conversation (recall messages; ids like bm-...) or saved during it that the next work still depends on goes under "Pointers" as its id with a one-line gist; you read it again with memory_read after the reset. A memory mentioned without its id counts as lost.
+- If tool output you still need was truncated, give the narrow command that retrieves it. Do not invent observations.
 - Hard limit: about ${words} words in total, but the "User constraints" section is never cut to meet it; shorten the other sections first.
 
 Use this EXACT format:
@@ -150,13 +157,14 @@ Use this EXACT format:
 - [decomposed plan for the remaining work]
 - Done when: [what must be true to call the task complete]
 - Verified so far: [evidence with ids/hashes/numbers; "(none)" if none]
+- Dead ends: [approaches that failed and must not be repeated; "(none)" if none]
 
 ## Open decisions
 - Waiting on user: [questions, one per line; "(none)" if none]
 - Decided: [decisions the user already made that must not be re-asked]
 
 ## Pointers
-- [path | run id | memory id | session entry range] — [what is there]`;
+- [path | run id | memory id (bm-...) | session entry range] — [what is there]`;
 }
 
 function candidatesBlock(candidates) {
@@ -165,15 +173,16 @@ function candidatesBlock(candidates) {
   return `\n\n<user-messages note="earlier user messages no longer in the conversation, oldest first, each truncated">\n${lines.join('\n')}\n</user-messages>`;
 }
 
-// Build the model request: serialized conversation, optional previous handoff, optional harvested
-// user messages (transition from a non-brief handoff), then the instructions.
+// Build the text of the final user message appended to the live conversation: optional previous
+// handoff, optional harvested user messages (transition from a non-brief handoff), then the
+// instructions. The conversation itself is passed as messages, not serialized into this text.
 // `previousBrief` is accepted for backward compatibility and classified automatically.
-export function buildBriefPrompt({ conversationText, previousHandoff, previousBrief, candidates = [], briefMaxTokens }) {
+export function buildHandoffInstruction({ previousHandoff, previousBrief, candidates = [], briefMaxTokens }) {
   const handoff = previousHandoff ?? classifyHandoff(previousBrief);
   const tag = handoff.kind === 'brief' ? 'previous-brief' : handoff.kind === 'summary' ? 'previous-summary' : null;
-  const prev = tag ? `\n\n<${tag}>\n${handoff.text}\n</${tag}>` : '';
+  const prev = tag ? `<${tag}>\n${handoff.text}\n</${tag}>\n\n` : '';
   const cand = handoff.kind === 'brief' ? '' : candidatesBlock(candidates);
-  return `<conversation>\n${conversationText}\n</conversation>${prev}${cand}\n\n${briefInstructions({ briefMaxTokens, handoff, hasCandidates: Boolean(cand) })}`;
+  return `${prev}${cand ? cand.trimStart() + '\n\n' : ''}${briefInstructions({ briefMaxTokens, handoff, hasCandidates: Boolean(cand) })}`;
 }
 
 // Rough token estimate consistent with Pi's heuristic (about 4 characters per token).

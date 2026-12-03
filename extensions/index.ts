@@ -2,11 +2,14 @@
  * bias-workflow extension entry (v2).
  *
  * 1. Context policy: replaces Pi's accumulating compaction summary with a brief for the next unit
- *    of work (src/context/brief.mjs, prompt v3), triggered by an absolute token budget on growth since
- *    the measured baseline (default 24K, per-model overrides). The new context is the brief alone:
- *    the messages Pi would have kept verbatim go into the brief input instead. A finished run does
- *    not compact: the main session judges its result with the conversation that produced the spec
- *    still in context. On any failure the handler returns nothing and Pi's default compaction runs.
+ *    of work (src/context/brief.mjs, prompt v4), triggered by an absolute token budget on growth since
+ *    the measured baseline (default 24K, per-model overrides). The brief is written by the session
+ *    model as its next turn in the live conversation (same system prompt, tools and messages, plus
+ *    the handoff instruction as the last user message), the way the grounding paper's harness does;
+ *    not by a separate call reading a serialized transcript. The new context is the brief alone: the
+ *    messages Pi would have kept verbatim go into the writer's conversation instead. A finished run
+ *    does not compact: the main session judges its result with the conversation that produced the
+ *    spec still in context. On any failure the handler returns nothing and Pi's default compaction runs.
  * 2. Workflow launch: `/bias-workflow run <config.json> [--output <dir>]` (user) or the `bias_workflow`
  *    tool (model) validates the config, shows the agreement summary (intent, constraints,
  *    requirements, checks, objectives, budget, verification, models), asks the user for confirmation,
@@ -25,7 +28,7 @@ import { fileURLToPath } from "node:url";
 import { uuidv7 } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { convertToLlm, serializeConversation } from "@earendil-works/pi-coding-agent";
+import { convertToLlm } from "@earendil-works/pi-coding-agent";
 // Engine modules are plain ESM .mjs (tested without Pi); the extension is glue only.
 import { loadContextConfig, createContextPolicy } from "../src/context/policy.mjs";
 import { prepareBriefRequest, acceptBrief, modelKeyOf, promptTokensOf, userMessageText } from "../src/context/hook.mjs";
@@ -117,19 +120,25 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
   pi.on("session_before_compact", async (event, ctx) => {
     const p = ensurePolicy(ctx);
     const resolved = p.resolved;
-    const model = resolved.briefModel ? ctx.modelRegistry.find(resolved.briefModel.split("/")[0]!, resolved.briefModel.slice(resolved.briefModel.indexOf("/") + 1)) : ctx.model;
+    // The author of the brief is the model that did the work: the session model, continuing its own
+    // conversation. A separate writer model is not an option.
+    const model = ctx.model;
     // Diagnostics go into the session as custom entries (headless runs have no UI).
     const diag = (data: Record<string, unknown>) => { try { pi.appendEntry(ENTRY, { kind: "brief-diagnostic", ...data }); } catch { /* best effort */ } };
     if (!model) { diag({ problem: "no model for the brief" }); if (ctx.hasUI) ctx.ui.notify("bias-workflow: no model for the brief; default compaction", "warning"); return; }
     const { preparation, branchEntries, signal } = event;
     try {
-    const request = prepareBriefRequest({ preparation, branchEntries, resolved });
-    const prompt = request.build(serializeConversation(convertToLlm(request.messages)));
-    diag({ stage: "request", handoff: request.handoff.kind, candidates: request.candidates.length, promptChars: prompt.length, model: modelKeyOf(model) });
-      const response = await ctx.modelRegistry.complete(model, { messages: [{ role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() }] }, { maxTokens: resolved.briefMaxTokens * 2, signal, cacheRetention: "none", sessionId: uuidv7() });
+      const request = prepareBriefRequest({ preparation, branchEntries, resolved });
+      // Same request shape as the live session: its system prompt, the tools declared to it (tool
+      // calls in the history need their declarations), the conversation, then the instruction.
+      const active = new Set(pi.getActiveTools());
+      const tools = pi.getAllTools().filter((t) => active.has(t.name)).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters as object }));
+      const messages = [...convertToLlm(request.messages), { role: "user" as const, content: [{ type: "text" as const, text: request.instruction }], timestamp: Date.now() }];
+      diag({ stage: "request", handoff: request.handoff.kind, candidates: request.candidates.length, messages: messages.length, tools: tools.length, instructionChars: request.instruction.length, model: modelKeyOf(model) });
+      const response = await ctx.modelRegistry.complete(model, { systemPrompt: ctx.getSystemPrompt(), messages, tools }, { maxTokens: resolved.briefMaxTokens * 2, signal, sessionId: ctx.sessionManager.getSessionId() });
       const text = response.content.filter((c): c is { type: "text"; text: string } => c.type === "text").map((c) => c.text).join("\n");
       const accepted = acceptBrief(text, resolved);
-      if (!accepted.ok) { diag({ problem: "brief rejected", problems: accepted.problems, stopReason: response.stopReason, textChars: text.length, head: text.slice(0, 300) }); if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief rejected (${accepted.problems.join("; ")}); default compaction`, "warning"); return; }
+      if (!accepted.ok) { diag({ problem: "brief rejected", problems: accepted.problems, stopReason: response.stopReason, toolCalls: response.content.filter((c) => c.type === "toolCall").length, textChars: text.length, head: text.slice(0, 300) }); if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief rejected (${accepted.problems.join("; ")}); default compaction`, "warning"); return; }
       pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, harvest: request.harvest, keptMessagesBriefed: request.keptMessages, briefTokens: accepted.tokens, tokensBefore: preparation.tokensBefore, reason: event.reason, model: modelKeyOf(model) });
       // Pi records the id as given; null makes a compaction that keeps no preceding entries (typed as string, documented as nullable).
       return { compaction: { summary: accepted.brief!, firstKeptEntryId: request.firstKeptEntryId as unknown as string, tokensBefore: preparation.tokensBefore, usage: response.usage } };

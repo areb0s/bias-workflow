@@ -1,7 +1,7 @@
 // Glue between Pi's `session_before_compact` preparation and the brief module. Pure: the extension
 // supplies the preparation, the branch entries and the model call; this file decides what to ask
 // and whether to accept the answer.
-import { buildBriefPrompt, classifyHandoff, validateBrief } from './brief.mjs';
+import { buildHandoffInstruction, classifyHandoff, validateBrief } from './brief.mjs';
 import { harvestUserMessages } from './harvest.mjs';
 
 export const modelKeyOf = (model) => (model ? `${model.provider}/${model.id}` : null);
@@ -23,7 +23,9 @@ function windowEntryIds(branchEntries, messages) {
 
 // Messages Pi planned to keep (from its `compaction.keepRecentTokens` cut point to the end of the
 // branch). Pi leaves them out of `messagesToSummarize` because they would stay verbatim; this hook
-// keeps nothing, so they must reach the brief instead, or the newest work is lost.
+// keeps nothing, so they must reach the brief instead, or the newest work is lost. Custom messages
+// (extension-injected context such as bias-memory recall) are included the way Pi's projection
+// includes them in `messagesToSummarize`; `convertToLlm` renders them as user messages.
 export function keptMessagesAfter(branchEntries, firstKeptEntryId) {
   const entries = branchEntries ?? [];
   const start = entries.findIndex((e) => e.id === firstKeptEntryId);
@@ -31,14 +33,16 @@ export function keptMessagesAfter(branchEntries, firstKeptEntryId) {
   const out = [];
   for (const e of entries.slice(start)) {
     if (e.type === 'message' && e.message && e.message.role !== 'system') out.push(e.message);
+    else if (e.type === 'custom_message') out.push({ role: 'custom', customType: e.customType, content: e.content ?? [], display: e.display, details: e.details, timestamp: typeof e.timestamp === 'string' ? Date.parse(e.timestamp) : e.timestamp });
   }
   return out;
 }
 
-// Build the model request for one compaction. `resolved` comes from resolveForModel(). The new
-// context is the brief alone: no earlier message is carried (firstKeptEntryId null for Pi), so the
-// messages Pi would have kept join the brief input. The baseline after a compaction is then the
-// fixed prefix plus the brief.
+// Build the model request for one compaction. `resolved` comes from resolveForModel(). The brief is
+// the session model's next turn in the live conversation: `messages` are the conversation so far
+// and `instruction` is the user message appended after them. The new context is the brief alone: no
+// earlier message is carried (firstKeptEntryId null for Pi), so the messages Pi would have kept join
+// the conversation the writer sees. The baseline after a compaction is then the fixed prefix plus the brief.
 export function prepareBriefRequest({ preparation, branchEntries, resolved }) {
   const kept = keptMessagesAfter(branchEntries, preparation.firstKeptEntryId);
   const messages = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages, ...kept];
@@ -52,7 +56,8 @@ export function prepareBriefRequest({ preparation, branchEntries, resolved }) {
     candidates = h.candidates;
     harvest = { total: h.total, dropped: h.dropped, tokensEst: h.tokensEst };
   }
-  return { messages, handoff, candidates, harvest, firstKeptEntryId, keptMessages: kept.length, build: (conversationText) => buildBriefPrompt({ conversationText, previousHandoff: handoff, candidates, briefMaxTokens: resolved.briefMaxTokens }) };
+  const instruction = buildHandoffInstruction({ previousHandoff: handoff, candidates, briefMaxTokens: resolved.briefMaxTokens });
+  return { messages, instruction, handoff, candidates, harvest, firstKeptEntryId, keptMessages: kept.length };
 }
 
 // Accept or refuse a generated brief. Refusal means the caller falls back to Pi's default summary.

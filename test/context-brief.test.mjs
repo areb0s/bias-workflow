@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BRIEF_SECTIONS, BRIEF_PROMPT_VERSION, briefInstructions, buildBriefPrompt, classifyHandoff, DEFAULT_CONTEXT_CONFIG, extractConstraints, isBrief, normalizeConfig, resolveForModel, shouldTrigger, validateBrief } from '../src/context/brief.mjs';
+import { BRIEF_SECTIONS, BRIEF_PROMPT_VERSION, briefInstructions, buildHandoffInstruction, classifyHandoff, DEFAULT_CONTEXT_CONFIG, extractConstraints, isBrief, normalizeConfig, resolveForModel, shouldTrigger, validateBrief } from '../src/context/brief.mjs';
 import { harvestUserMessages, userTextOf } from '../src/context/harvest.mjs';
 import { createContextPolicy, loadContextConfig } from '../src/context/policy.mjs';
 
@@ -50,9 +50,16 @@ test('shouldTrigger: growth over the baseline, window ceiling as the last resort
   assert.equal(shouldTrigger({ ...base, tokens: NaN, baseline: 1 }).reason, 'unknown-size');
 });
 
-test('brief prompt v3: standing constraints only, exact quotes, handoff kinds', () => {
-  assert.equal(BRIEF_PROMPT_VERSION, 3);
+test('brief prompt v4: written by the working model as its next turn; memories are pointer targets; standing constraints only', () => {
+  assert.equal(BRIEF_PROMPT_VERSION, 4);
   const withBrief = briefInstructions({ briefMaxTokens: 4000, handoff: { kind: 'brief', text: goodBrief } });
+  assert.match(withBrief, /^Stop work\. Write only a handoff BRIEF for yourself; do not call tools/);
+  assert.match(withBrief, /You wrote the assistant turns above/);
+  assert.match(withBrief, /bias-memory memories stay available after the reset/);
+  assert.match(withBrief, /Memories: every bias-memory memory recalled into this conversation .* goes under "Pointers" as its id/);
+  assert.match(withBrief, /A memory mentioned without its id counts as lost/);
+  assert.match(withBrief, /memory id \(bm-\.\.\.\)/);
+  assert.match(withBrief, /- Dead ends:/);
   assert.match(withBrief, /not a summary of what happened/);
   assert.match(withBrief, /STANDING instructions/);
   assert.match(withBrief, /NOT constraints: a bare go-ahead or retry/);
@@ -69,18 +76,19 @@ test('brief prompt v3: standing constraints only, exact quotes, handoff kinds', 
   assert.doesNotMatch(withSummary, /<previous-brief>/);
 });
 
-test('buildBriefPrompt: classifies the previous handoff and only attaches candidates at a transition', () => {
+test('buildHandoffInstruction: no serialized conversation; classifies the previous handoff and only attaches candidates at a transition', () => {
   const cands = [{ timestamp: '2026-11-01T00:00:00Z', text: '품질 우선' }];
-  const fromSummary = buildBriefPrompt({ conversationText: 'hello', previousBrief: 'Pi narrative summary', candidates: cands, briefMaxTokens: 4000 });
-  assert.match(fromSummary, /<conversation>\nhello\n<\/conversation>/);
-  assert.match(fromSummary, /<previous-summary>\nPi narrative summary\n<\/previous-summary>/);
-  assert.match(fromSummary, /<user-messages[^>]*>\n\[2026-11-01T00:00:00Z\] 품질 우선\n<\/user-messages>/);
+  const fromSummary = buildHandoffInstruction({ previousBrief: 'Pi narrative summary', candidates: cands, briefMaxTokens: 4000 });
+  assert.doesNotMatch(fromSummary, /<conversation>/);
+  assert.match(fromSummary, /^<previous-summary>\nPi narrative summary\n<\/previous-summary>\n\n<user-messages/);
+  assert.match(fromSummary, /<user-messages[^>]*>\n\[2026-11-01T00:00:00Z\] 품질 우선\n<\/user-messages>\n\nStop work\./);
 
-  const fromBrief = buildBriefPrompt({ conversationText: 'hello', previousBrief: goodBrief, candidates: cands, briefMaxTokens: 4000 });
-  assert.match(fromBrief, /<previous-brief>/);
+  const fromBrief = buildHandoffInstruction({ previousBrief: goodBrief, candidates: cands, briefMaxTokens: 4000 });
+  assert.match(fromBrief, /^<previous-brief>/);
   assert.doesNotMatch(fromBrief, /<user-messages/);
 
-  const fresh = buildBriefPrompt({ conversationText: 'hello', previousBrief: null, briefMaxTokens: 4000 });
+  const fresh = buildHandoffInstruction({ previousBrief: null, briefMaxTokens: 4000 });
+  assert.match(fresh, /^Stop work\./);
   assert.doesNotMatch(fresh, /<previous-/);
   assert.match(fresh, /There is no previous handoff/);
   assert.deepEqual(classifyHandoff('   '), { kind: 'none', text: null });
@@ -238,26 +246,34 @@ test('loadContextConfig: project file wins over user file, invalid JSON reported
 
 import { prepareBriefRequest, acceptBrief, modelKeyOf, keptMessagesAfter } from '../src/context/hook.mjs';
 
-test('hook: nothing is carried; the messages Pi would have kept join the brief input', () => {
+test('hook: nothing is carried; the messages Pi would have kept, custom messages included, join the writer\'s conversation', () => {
   const { config, problems } = normalizeConfig({});
   assert.deepEqual(problems, []);
   const resolved = resolveForModel(config, 'p/m', 200000);
   const msg = (role, text, ts) => ({ role, content: [{ type: 'text', text }], timestamp: ts });
   const older = msg('user', '먼저 한 일', 1000), cutUser = msg('user', '최근 작업 시작', 2000), cutAsst = msg('assistant', '최근 결과', 3000), sys = msg('system', 'prompt', 2500);
+  const recallContent = [{ type: 'text', text: 'bm-123 recalled' }];
   const branchEntries = [
     { type: 'message', id: 'a', timestamp: '1970-01-01T00:00:01.000Z', message: older },
     { type: 'message', id: 'b', timestamp: '1970-01-01T00:00:02.000Z', message: cutUser },
+    { type: 'custom_message', id: 'r', timestamp: '1970-01-01T00:00:02.200Z', customType: 'bias-memory-recall', content: recallContent, display: false, details: { ids: ['bm-123'] } },
     { type: 'message', id: 's', timestamp: '1970-01-01T00:00:02.500Z', message: sys },
+    { type: 'custom', id: 'd', timestamp: '1970-01-01T00:00:02.700Z', customType: 'bias-workflow-context', data: {} },
     { type: 'message', id: 'c', timestamp: '1970-01-01T00:00:03.000Z', message: cutAsst },
   ];
-  assert.deepEqual(keptMessagesAfter(branchEntries, 'b'), [cutUser, cutAsst]);
+  const recall = { role: 'custom', customType: 'bias-memory-recall', content: recallContent, display: false, details: { ids: ['bm-123'] }, timestamp: 2200 };
+  assert.deepEqual(keptMessagesAfter(branchEntries, 'b'), [cutUser, recall, cutAsst]);
   assert.deepEqual(keptMessagesAfter(branchEntries, 'zzz'), []);
   // Pi planned to keep 'b' onward; the hook briefs them too and keeps no preceding entry.
   const preparation = { messagesToSummarize: [older], turnPrefixMessages: [], previousSummary: undefined, tokensBefore: 50000, firstKeptEntryId: 'b' };
   const request = prepareBriefRequest({ preparation, branchEntries, resolved });
-  assert.deepEqual(request.messages, [older, cutUser, cutAsst]);
+  assert.deepEqual(request.messages, [older, cutUser, recall, cutAsst]);
   assert.equal(request.firstKeptEntryId, null);
-  assert.equal(request.keptMessages, 2);
+  assert.equal(request.keptMessages, 3);
+  // The instruction is a separate final user message; the conversation is not serialized into it.
+  assert.match(request.instruction, /^Stop work\./);
+  assert.doesNotMatch(request.instruction, /<conversation>|먼저 한 일/);
+  assert.equal('build' in request, false);
   // No kept span (cut id unknown): the brief input is just what Pi handed over.
   const none = prepareBriefRequest({ preparation: { ...preparation, firstKeptEntryId: 'zzz' }, branchEntries, resolved });
   assert.deepEqual(none.messages, [older]);
@@ -279,8 +295,7 @@ test('hook: transition harvests user messages outside the window; brief handoff 
   assert.equal(req.handoff.kind, 'summary');
   assert.deepEqual(req.candidates.map((c) => c.id), ['a']);
   assert.equal(req.harvest.total, 1);
-  const prompt = req.build('conversation text');
-  assert.match(prompt, /<previous-summary>/); assert.match(prompt, /품질 우선으로 해/);
+  assert.match(req.instruction, /<previous-summary>/); assert.match(req.instruction, /품질 우선으로 해/);
   const briefText = ['Task', 'User constraints', 'State', 'Plan and completion criteria', 'Open decisions', 'Pointers'].map((s) => `## ${s}\n- x`).join('\n');
   const fromBrief = prepareBriefRequest({ preparation: { ...preparation, previousSummary: briefText }, branchEntries, resolved });
   assert.equal(fromBrief.handoff.kind, 'brief'); assert.deepEqual(fromBrief.candidates, []); assert.equal(fromBrief.harvest, null);
@@ -289,7 +304,9 @@ test('hook: transition harvests user messages outside the window; brief handoff 
   assert.equal(acceptBrief('## Task only', resolved).ok, false);
   assert.equal(modelKeyOf({ provider: 'claude-bridge', id: 'claude-fable-5-1' }), 'claude-bridge/claude-fable-5-1');
   assert.equal(modelKeyOf(undefined), null);
-  const withBriefModel = normalizeConfig({ briefModel: 'openai-codex/gpt-6.1-sol' });
-  assert.equal(withBriefModel.config.briefModel, 'openai-codex/gpt-6.1-sol');
-  assert.ok(normalizeConfig({ briefModel: 'nope' }).problems.some((p) => p.includes('briefModel')));
+  // A separate writer model is gone: the brief's author is the session model. The old key is ignored.
+  const legacyWriter = normalizeConfig({ briefModel: 'openai-codex/gpt-6.1-sol' });
+  assert.equal('briefModel' in legacyWriter.config, false);
+  assert.deepEqual(legacyWriter.problems, []);
+  assert.equal('briefModel' in resolved, false);
 });
