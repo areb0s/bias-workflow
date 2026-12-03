@@ -8,8 +8,8 @@
 // instructions far more often than what-to-build specs. Pi's default update prompt accumulates
 // ("PRESERVE all existing information"), which grew one session's summaries from 11K to 308K chars.
 //
-// Measured (v2/experiments/context-brief/results.md): briefs stay at 2-4K tokens regardless of input,
-// and user constraints quoted inside the brief regime survived 10 chained compactions verbatim (14/14),
+// Measured (v2/experiments/context-brief/results.md): briefs stay at 2-4K tokens regardless of input
+// (every run had a length line in the prompt, so its effect was never isolated), and user constraints quoted inside the brief regime survived 10 chained compactions verbatim (14/14),
 // while Pi's accumulated summary kept 2 of 18 user sentences verbatim at 308K chars. Two defects drove
 // prompt v3: (a) at the transition from a Pi summary the first brief had no user sentences to carry, so
 // older constraints were lost; (b) the constraints section collected one-off go-aheads and questions.
@@ -20,12 +20,16 @@
 // persists across the reset; here that is files, run directories and bias-memory memories, and the
 // memory ids recalled into the conversation are pointer targets (sessions showed briefs dropping them).
 //
+// The brief has no length limit of ours. A token cap assumed about 4 characters per token and no
+// thinking; the session model ran at about 2 and thinks before it writes, so the cap cut briefs off
+// mid-section (stopReason "length") and they were rejected. Selection is the prompt's job; the
+// structural check is sections and order only.
+//
 // This module is pure: prompt construction and brief validation. Budget/trigger state lives in
 // policy.mjs; user-message harvesting for the transition lives in harvest.mjs.
 
 export const DEFAULT_CONTEXT_CONFIG = Object.freeze({
   budgetTokens: 24000,
-  briefMaxTokens: 4000,
   candidateMaxTokens: 6000,
   modelOverrides: {},
 });
@@ -36,7 +40,8 @@ const isInt = (v) => Number.isSafeInteger(v) && v >= 0;
 export function normalizeConfig(raw = {}) {
   const problems = [];
   const out = { ...DEFAULT_CONTEXT_CONFIG, modelOverrides: {} };
-  for (const key of ['budgetTokens', 'briefMaxTokens', 'candidateMaxTokens']) {
+  // `briefMaxTokens` (a length cap on the brief) was removed; a config that still has it is not an error.
+  for (const key of ['budgetTokens', 'candidateMaxTokens']) {
     if (raw[key] === undefined) continue;
     if (isInt(raw[key]) && raw[key] > 0) out[key] = raw[key]; else problems.push(`${key} must be a positive safe integer`);
   }
@@ -46,7 +51,7 @@ export function normalizeConfig(raw = {}) {
       for (const [model, o] of Object.entries(raw.modelOverrides)) {
         if (!o || typeof o !== 'object') { problems.push(`modelOverrides.${model} must be an object`); continue; }
         const entry = {};
-        for (const key of ['budgetTokens', 'briefMaxTokens']) {
+        for (const key of ['budgetTokens']) {
           if (o[key] === undefined) continue;
           if (isInt(o[key]) && o[key] > 0) entry[key] = o[key]; else problems.push(`modelOverrides.${model}.${key} must be a positive safe integer`);
         }
@@ -71,7 +76,6 @@ export function resolveForModel(config, modelKey, contextWindow, reserveTokens =
     budgetTokens: Math.min(budget, ceiling),
     budgetLimitedByWindow: budget > ceiling,
     windowCeiling: ceiling,
-    briefMaxTokens: o.briefMaxTokens ?? config.briefMaxTokens,
     candidateMaxTokens: config.candidateMaxTokens,
   };
 }
@@ -116,8 +120,7 @@ export function extractConstraints(briefText) {
 
 // The handoff instruction, delivered as the last user message of the live conversation. The model that
 // did the work answers it with the brief as its next turn. Replaces Pi's summary prompt entirely.
-export function briefInstructions({ briefMaxTokens, handoff = { kind: 'none' }, hasCandidates = false }) {
-  const words = Math.round(briefMaxTokens * 0.7);
+export function briefInstructions({ handoff = { kind: 'none' }, hasCandidates = false } = {}) {
   const sources = ['every user message in this conversation'];
   if (hasCandidates) sources.push('the earlier user messages in <user-messages>');
   if (handoff.kind === 'brief') sources.push('the "User constraints" section of the previous brief');
@@ -138,7 +141,7 @@ Rules:
 - Preserve exact file paths, identifiers, hashes, numbers, commands and error messages. Separate observed results from unverified ideas.
 - Memories: every bias-memory memory recalled into this conversation (recall messages; ids like bm-...) or saved during it that the next work still depends on goes under "Pointers" as its id with a one-line gist; you read it again with memory_read after the reset. A memory mentioned without its id counts as lost.
 - If tool output you still need was truncated, give the narrow command that retrieves it. Do not invent observations.
-- Hard limit: about ${words} words in total, but the "User constraints" section is never cut to meet it; shorten the other sections first.
+- There is no length target. Include only what the next work needs, and point to files, runs and memories instead of copying their content. The "User constraints" section is never shortened.
 
 Use this EXACT format:
 
@@ -177,19 +180,20 @@ function candidatesBlock(candidates) {
 // handoff, optional harvested user messages (transition from a non-brief handoff), then the
 // instructions. The conversation itself is passed as messages, not serialized into this text.
 // `previousBrief` is accepted for backward compatibility and classified automatically.
-export function buildHandoffInstruction({ previousHandoff, previousBrief, candidates = [], briefMaxTokens }) {
+export function buildHandoffInstruction({ previousHandoff, previousBrief, candidates = [] }) {
   const handoff = previousHandoff ?? classifyHandoff(previousBrief);
   const tag = handoff.kind === 'brief' ? 'previous-brief' : handoff.kind === 'summary' ? 'previous-summary' : null;
   const prev = tag ? `<${tag}>\n${handoff.text}\n</${tag}>\n\n` : '';
   const cand = handoff.kind === 'brief' ? '' : candidatesBlock(candidates);
-  return `${prev}${cand ? cand.trimStart() + '\n\n' : ''}${briefInstructions({ briefMaxTokens, handoff, hasCandidates: Boolean(cand) })}`;
+  return `${prev}${cand ? cand.trimStart() + '\n\n' : ''}${briefInstructions({ handoff, hasCandidates: Boolean(cand) })}`;
 }
 
 // Rough token estimate consistent with Pi's heuristic (about 4 characters per token).
 export const estimateTokensFromText = (text) => Math.ceil((text ?? '').length / 4);
 
-// Structural check of a brief: all sections present, in order, within the cap. Does not judge content.
-export function validateBrief(text, { briefMaxTokens }) {
+// Structural check of a brief: all sections present and in order. Does not judge content or length;
+// `tokens` is the estimate, returned for the record.
+export function validateBrief(text) {
   const problems = [];
   let last = -1;
   for (const section of BRIEF_SECTIONS) {
@@ -199,7 +203,6 @@ export function validateBrief(text, { briefMaxTokens }) {
     else last = idx;
   }
   const tokens = estimateTokensFromText(text);
-  if (tokens > briefMaxTokens * 1.25) problems.push(`brief is ${tokens} tokens, above the ${briefMaxTokens} cap`);
   if (!text.trim()) problems.push('empty brief');
   return { ok: problems.length === 0, problems, tokens };
 }

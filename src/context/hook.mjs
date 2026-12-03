@@ -56,16 +56,26 @@ export function prepareBriefRequest({ preparation, branchEntries, resolved }) {
     candidates = h.candidates;
     harvest = { total: h.total, dropped: h.dropped, tokensEst: h.tokensEst };
   }
-  const instruction = buildHandoffInstruction({ previousHandoff: handoff, candidates, briefMaxTokens: resolved.briefMaxTokens });
+  const instruction = buildHandoffInstruction({ previousHandoff: handoff, candidates });
   return { messages, instruction, handoff, candidates, harvest, firstKeptEntryId, keptMessages: kept.length };
 }
 
 // Accept or refuse a generated brief. Refusal means the caller falls back to Pi's default summary.
-export function acceptBrief(text, resolved) {
+export function acceptBrief(text) {
   const trimmed = (text ?? '').trim();
   if (!trimmed) return { ok: false, problems: ['empty brief'], brief: null, tokens: 0 };
-  const check = validateBrief(trimmed, { briefMaxTokens: resolved.briefMaxTokens });
+  const check = validateBrief(trimmed);
   return { ok: check.ok, problems: check.problems, brief: check.ok ? trimmed : null, tokens: check.tokens };
+}
+
+// Output limit for the brief request. We set no cap of our own: undefined lets the provider use the
+// model's own output limit. A number is returned only when the context window has less room than
+// that, because providers refuse a request whose input plus output limit exceeds the window.
+// `windowCeiling` is the window minus Pi's reserve, which also absorbs the input estimate's error.
+export function outputLimitFor({ modelMaxTokens, windowCeiling, inputTokens }) {
+  if (!(modelMaxTokens > 0) || !Number.isFinite(windowCeiling) || !Number.isFinite(inputTokens)) return undefined;
+  const room = Math.max(1, Math.floor(windowCeiling - inputTokens));
+  return modelMaxTokens <= room ? undefined : room;
 }
 
 // Provider-counted size of a request: everything the model read. Excludes the response.

@@ -9,7 +9,7 @@ const goodBrief = BRIEF_SECTIONS.map((s) => `## ${s}\n- x`).join('\n');
 test('normalizeConfig: defaults, overrides and validation; the budget is the only trigger', () => {
   const { config, problems } = normalizeConfig({ budgetTokens: 60000, modelOverrides: { 'a/b': { budgetTokens: 24000 } } });
   assert.equal(config.budgetTokens, 60000);
-  assert.equal(config.briefMaxTokens, DEFAULT_CONTEXT_CONFIG.briefMaxTokens);
+  assert.equal('briefMaxTokens' in DEFAULT_CONTEXT_CONFIG, false);
   assert.equal('keepRecentTokens' in config, false);
   assert.equal('triggers' in config, false);
   assert.equal('keepRecent' in config, false);
@@ -19,7 +19,13 @@ test('normalizeConfig: defaults, overrides and validation; the budget is the onl
   const legacy = normalizeConfig({ triggers: { workflowRunCompleted: true, budget: false }, keepRecent: { budget: true }, minNewTokensBetweenCompactions: 8000 });
   assert.deepEqual(legacy.problems, []);
   assert.equal('triggers' in legacy.config, false);
-  const bad = normalizeConfig({ budgetTokens: -1, briefMaxTokens: 10000, modelOverrides: [] });
+  // The removed brief length cap is ignored the same way, at the top level and per model.
+  const capped = normalizeConfig({ briefMaxTokens: 4000, modelOverrides: { 'a/b': { briefMaxTokens: 2000, budgetTokens: 30000 } } });
+  assert.deepEqual(capped.problems, []);
+  assert.equal('briefMaxTokens' in capped.config, false);
+  assert.deepEqual(capped.config.modelOverrides, { 'a/b': { budgetTokens: 30000 } });
+  assert.equal('briefMaxTokens' in resolveForModel(capped.config, 'a/b', 1000000), false);
+  const bad = normalizeConfig({ budgetTokens: -1, modelOverrides: [] });
   assert.ok(bad.problems.some((p) => p.includes('budgetTokens')));
   assert.ok(!bad.problems.some((p) => p.includes('keepRecentTokens')));
   assert.ok(bad.problems.some((p) => p.includes('modelOverrides must be an object')));
@@ -52,7 +58,7 @@ test('shouldTrigger: growth over the baseline, window ceiling as the last resort
 
 test('brief prompt v4: written by the working model as its next turn; memories are pointer targets; standing constraints only', () => {
   assert.equal(BRIEF_PROMPT_VERSION, 4);
-  const withBrief = briefInstructions({ briefMaxTokens: 4000, handoff: { kind: 'brief', text: goodBrief } });
+  const withBrief = briefInstructions({ handoff: { kind: 'brief', text: goodBrief } });
   assert.match(withBrief, /^Stop work\. Write only a handoff BRIEF for yourself; do not call tools/);
   assert.match(withBrief, /You wrote the assistant turns above/);
   assert.match(withBrief, /bias-memory memories stay available after the reset/);
@@ -66,10 +72,13 @@ test('brief prompt v4: written by the working model as its next turn; memories a
   assert.match(withBrief, /Copy each constraint sentence EXACTLY as the user wrote it/);
   assert.match(withBrief, /Instruction files such as AGENTS.md are pointers, not user constraints/);
   assert.match(withBrief, /stays, unchanged, unless a later user message explicitly withdraws it/);
-  assert.match(withBrief, /about 2800 words/);
+  // No length limit: no word or token number, only the selection rule.
+  assert.match(withBrief, /There is no length target\. Include only what the next work needs, and point to files, runs and memories instead of copying their content/);
+  assert.match(withBrief, /The "User constraints" section is never shortened/);
+  assert.doesNotMatch(withBrief, /Hard limit|\d+ words|\d+ tokens/);
   for (const s of BRIEF_SECTIONS) assert.ok(withBrief.includes(`## ${s}`), s);
 
-  const withSummary = briefInstructions({ briefMaxTokens: 4000, handoff: { kind: 'summary', text: 'old' }, hasCandidates: true });
+  const withSummary = briefInstructions({ handoff: { kind: 'summary', text: 'old' }, hasCandidates: true });
   assert.match(withSummary, /is NOT a brief: its statements about user constraints are paraphrases/);
   assert.match(withSummary, /- \(summary\) \[the summary's wording\]/);
   assert.match(withSummary, /<user-messages>/);
@@ -78,16 +87,16 @@ test('brief prompt v4: written by the working model as its next turn; memories a
 
 test('buildHandoffInstruction: no serialized conversation; classifies the previous handoff and only attaches candidates at a transition', () => {
   const cands = [{ timestamp: '2026-11-01T00:00:00Z', text: '품질 우선' }];
-  const fromSummary = buildHandoffInstruction({ previousBrief: 'Pi narrative summary', candidates: cands, briefMaxTokens: 4000 });
+  const fromSummary = buildHandoffInstruction({ previousBrief: 'Pi narrative summary', candidates: cands });
   assert.doesNotMatch(fromSummary, /<conversation>/);
   assert.match(fromSummary, /^<previous-summary>\nPi narrative summary\n<\/previous-summary>\n\n<user-messages/);
   assert.match(fromSummary, /<user-messages[^>]*>\n\[2026-11-01T00:00:00Z\] 품질 우선\n<\/user-messages>\n\nStop work\./);
 
-  const fromBrief = buildHandoffInstruction({ previousBrief: goodBrief, candidates: cands, briefMaxTokens: 4000 });
+  const fromBrief = buildHandoffInstruction({ previousBrief: goodBrief, candidates: cands });
   assert.match(fromBrief, /^<previous-brief>/);
   assert.doesNotMatch(fromBrief, /<user-messages/);
 
-  const fresh = buildHandoffInstruction({ previousBrief: null, briefMaxTokens: 4000 });
+  const fresh = buildHandoffInstruction({ previousBrief: null });
   assert.match(fresh, /^Stop work\./);
   assert.doesNotMatch(fresh, /<previous-/);
   assert.match(fresh, /There is no previous handoff/);
@@ -97,12 +106,15 @@ test('buildHandoffInstruction: no serialized conversation; classifies the previo
 });
 
 test('validateBrief and extractConstraints', () => {
-  assert.equal(validateBrief(goodBrief, { briefMaxTokens: 4000 }).ok, true);
-  const missing = validateBrief('## Task\n- x', { briefMaxTokens: 4000 });
+  assert.equal(validateBrief(goodBrief).ok, true);
+  const missing = validateBrief('## Task\n- x');
   assert.equal(missing.ok, false);
   assert.ok(missing.problems.some((p) => p.includes('missing section: State')));
-  const huge = validateBrief(goodBrief + '\n' + 'y'.repeat(40000), { briefMaxTokens: 4000 });
-  assert.ok(huge.problems.some((p) => p.includes('above the 4000 cap')));
+  // Length is not a reason to reject; the estimate is still reported.
+  const huge = validateBrief(goodBrief + '\n' + 'y'.repeat(400000));
+  assert.equal(huge.ok, true);
+  assert.equal(huge.tokens > 100000, true);
+  assert.equal(validateBrief('   ').ok, false);
   const brief = '## Task\n- "do x"\n\n## User constraints\n- "그렇게 진행해봐 너무 과도한 진행만 제한하고"\n- (summary) keep packages disabled\n- "품질 우선"\n\n## State\n- Now: y';
   assert.deepEqual(extractConstraints(brief), ['그렇게 진행해봐 너무 과도한 진행만 제한하고', '품질 우선']);
   assert.deepEqual(extractConstraints('no section'), []);
@@ -244,7 +256,7 @@ test('loadContextConfig: project file wins over user file, invalid JSON reported
   assert.ok(broken.problems[0].includes('bias-workflow.json'));
 });
 
-import { prepareBriefRequest, acceptBrief, modelKeyOf, keptMessagesAfter } from '../src/context/hook.mjs';
+import { prepareBriefRequest, acceptBrief, modelKeyOf, keptMessagesAfter, outputLimitFor } from '../src/context/hook.mjs';
 
 test('hook: nothing is carried; the messages Pi would have kept, custom messages included, join the writer\'s conversation', () => {
   const { config, problems } = normalizeConfig({});
@@ -299,9 +311,17 @@ test('hook: transition harvests user messages outside the window; brief handoff 
   const briefText = ['Task', 'User constraints', 'State', 'Plan and completion criteria', 'Open decisions', 'Pointers'].map((s) => `## ${s}\n- x`).join('\n');
   const fromBrief = prepareBriefRequest({ preparation: { ...preparation, previousSummary: briefText }, branchEntries, resolved });
   assert.equal(fromBrief.handoff.kind, 'brief'); assert.deepEqual(fromBrief.candidates, []); assert.equal(fromBrief.harvest, null);
-  assert.equal(acceptBrief(briefText, resolved).ok, true);
-  assert.equal(acceptBrief('', resolved).ok, false);
-  assert.equal(acceptBrief('## Task only', resolved).ok, false);
+  assert.equal(acceptBrief(briefText).ok, true);
+  assert.equal(acceptBrief(briefText + '\n' + 'y'.repeat(400000)).ok, true);
+  assert.equal(acceptBrief('').ok, false);
+  assert.equal(acceptBrief('## Task only').ok, false);
+  // Output limit: none of ours when the model's own limit fits the window; otherwise the room left.
+  assert.equal(outputLimitFor({ modelMaxTokens: 128000, windowCeiling: 1000000 - 16384, inputTokens: 150000 }), undefined);
+  assert.equal(outputLimitFor({ modelMaxTokens: 64000, windowCeiling: 200000 - 16384, inputTokens: 150000 }), 33616);
+  assert.equal(outputLimitFor({ modelMaxTokens: 64000, windowCeiling: 200000 - 16384, inputTokens: 190000 }), 1);
+  assert.equal(outputLimitFor({ modelMaxTokens: 64000, windowCeiling: Infinity, inputTokens: 150000 }), undefined);
+  assert.equal(outputLimitFor({ modelMaxTokens: undefined, windowCeiling: 183616, inputTokens: 150000 }), undefined);
+  assert.equal(outputLimitFor({ modelMaxTokens: 64000, windowCeiling: 183616, inputTokens: undefined }), undefined);
   assert.equal(modelKeyOf({ provider: 'claude-bridge', id: 'claude-fable-5-1' }), 'claude-bridge/claude-fable-5-1');
   assert.equal(modelKeyOf(undefined), null);
   // A separate writer model is gone: the brief's author is the session model. The old key is ignored.

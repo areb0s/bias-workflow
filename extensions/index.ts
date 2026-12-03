@@ -31,7 +31,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { convertToLlm } from "@earendil-works/pi-coding-agent";
 // Engine modules are plain ESM .mjs (tested without Pi); the extension is glue only.
 import { loadContextConfig, createContextPolicy } from "../src/context/policy.mjs";
-import { prepareBriefRequest, acceptBrief, modelKeyOf, promptTokensOf, userMessageText } from "../src/context/hook.mjs";
+import { prepareBriefRequest, acceptBrief, modelKeyOf, outputLimitFor, promptTokensOf, userMessageText } from "../src/context/hook.mjs";
 import { estimateTokensFromText } from "../src/context/brief.mjs";
 import { validateConfig } from "../src/contracts.mjs";
 
@@ -135,10 +135,12 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
       const tools = pi.getAllTools().filter((t) => active.has(t.name)).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters as object }));
       const messages = [...convertToLlm(request.messages), { role: "user" as const, content: [{ type: "text" as const, text: request.instruction }], timestamp: Date.now() }];
       diag({ stage: "request", handoff: request.handoff.kind, candidates: request.candidates.length, messages: messages.length, tools: tools.length, instructionChars: request.instruction.length, model: modelKeyOf(model) });
-      const response = await ctx.modelRegistry.complete(model, { systemPrompt: ctx.getSystemPrompt(), messages, tools }, { maxTokens: resolved.briefMaxTokens * 2, signal, sessionId: ctx.sessionManager.getSessionId() });
+      // No output cap of ours: the model's own limit applies, lowered only when the window has less room.
+      const maxTokens = outputLimitFor({ modelMaxTokens: model.maxTokens, windowCeiling: resolved.windowCeiling, inputTokens: preparation.tokensBefore + estimateTokensFromText(request.instruction) });
+      const response = await ctx.modelRegistry.complete(model, { systemPrompt: ctx.getSystemPrompt(), messages, tools }, { ...(maxTokens === undefined ? {} : { maxTokens }), signal, sessionId: ctx.sessionManager.getSessionId() });
       const text = response.content.filter((c): c is { type: "text"; text: string } => c.type === "text").map((c) => c.text).join("\n");
-      const accepted = acceptBrief(text, resolved);
-      if (!accepted.ok) { diag({ problem: "brief rejected", problems: accepted.problems, stopReason: response.stopReason, toolCalls: response.content.filter((c) => c.type === "toolCall").length, textChars: text.length, head: text.slice(0, 300) }); if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief rejected (${accepted.problems.join("; ")}); default compaction`, "warning"); return; }
+      const accepted = acceptBrief(text);
+      if (!accepted.ok) { diag({ problem: "brief rejected", problems: accepted.problems, stopReason: response.stopReason, toolCalls: response.content.filter((c) => c.type === "toolCall").length, textChars: text.length, head: text.slice(0, 300), usage: response.usage ?? null, maxTokens: maxTokens ?? null }); if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief rejected (${accepted.problems.join("; ")}); default compaction`, "warning"); return; }
       pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, harvest: request.harvest, keptMessagesBriefed: request.keptMessages, briefTokens: accepted.tokens, tokensBefore: preparation.tokensBefore, reason: event.reason, model: modelKeyOf(model) });
       // Pi records the id as given; null makes a compaction that keeps no preceding entries (typed as string, documented as nullable).
       return { compaction: { summary: accepted.brief!, firstKeptEntryId: request.firstKeptEntryId as unknown as string, tokensBefore: preparation.tokensBefore, usage: response.usage } };
