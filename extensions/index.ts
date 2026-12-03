@@ -3,7 +3,7 @@
  *
  * 1. Context policy: replaces Pi's accumulating compaction summary with a brief for the next unit
  *    of work (src/context/brief.mjs, prompt v3), triggered by an absolute token budget on growth since
- *    the measured baseline (default 48K, per-model overrides). The new context is the brief alone:
+ *    the measured baseline (default 24K, per-model overrides). The new context is the brief alone:
  *    the messages Pi would have kept verbatim go into the brief input instead. A finished run does
  *    not compact: the main session judges its result with the conversation that produced the spec
  *    still in context. On any failure the handler returns nothing and Pi's default compaction runs.

@@ -18,7 +18,7 @@
 // policy.mjs; user-message harvesting for the transition lives in harvest.mjs.
 
 export const DEFAULT_CONTEXT_CONFIG = Object.freeze({
-  budgetTokens: 48000,
+  budgetTokens: 24000,
   briefMaxTokens: 4000,
   candidateMaxTokens: 6000,
   briefModel: null, // "provider/modelId" to write briefs with; null = the session model

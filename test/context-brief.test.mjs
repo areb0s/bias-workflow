@@ -31,7 +31,7 @@ test('resolveForModel: absolute budget bounded by the window, per-model override
   assert.equal(big.budgetTokens, 60000);
   assert.equal(big.budgetLimitedByWindow, false);
   const dflt = resolveForModel(config, 'openai-codex/gpt-6.1-sol', 272000);
-  assert.equal(dflt.budgetTokens, 48000);
+  assert.equal(dflt.budgetTokens, 24000);
   const small = resolveForModel(config, 'x/tiny', 32000, 16384);
   assert.equal(small.budgetTokens, 32000 - 16384);
   assert.equal(small.budgetLimitedByWindow, true);
@@ -228,7 +228,7 @@ test('loadContextConfig: project file wins over user file, invalid JSON reported
   assert.equal(userOnly.config.budgetTokens, 30000);
   assert.equal(userOnly.source.scope, 'user');
   const none = loadContextConfig({ projectDir: 'Q', homeDir: 'Z', ...io });
-  assert.equal(none.config.budgetTokens, 48000);
+  assert.equal(none.config.budgetTokens, 24000);
   assert.equal(none.source, null);
   files['P/.pi/bias-workflow.json'] = '{bad';
   const broken = loadContextConfig({ projectDir: 'P', homeDir: 'H', ...io });
