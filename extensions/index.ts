@@ -10,6 +10,9 @@
  *    messages Pi would have kept verbatim go into the writer's conversation instead. A finished run
  *    does not compact: the main session judges its result with the conversation that produced the
  *    spec still in context. On any failure the handler returns nothing and Pi's default compaction runs.
+ *    Pi redraws the chat from the model's context after a compaction, so a brief-only compaction
+ *    leaves the screen empty; a display-only card (a custom entry, never sent to the model) keeps
+ *    the last turns readable there.
  * 2. Workflow launch: `/bias-workflow run <config.json> [--output <dir>]` (user) or the `bias_workflow`
  *    tool (model) validates the config, shows the agreement summary (intent, constraints,
  *    requirements, checks, objectives, budget, verification, models), asks the user for confirmation,
@@ -28,10 +31,11 @@ import { fileURLToPath } from "node:url";
 import { uuidv7 } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { convertToLlm } from "@earendil-works/pi-coding-agent";
+import { convertToLlm, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
+import { Box, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 // Engine modules are plain ESM .mjs (tested without Pi); the extension is glue only.
 import { loadContextConfig, createContextPolicy } from "../src/context/policy.mjs";
-import { prepareBriefRequest, acceptBrief, modelKeyOf, outputLimitFor, promptTokensOf, userMessageText } from "../src/context/hook.mjs";
+import { prepareBriefRequest, acceptBrief, modelKeyOf, outputLimitFor, promptTokensOf, recentTurns, userMessageText } from "../src/context/hook.mjs";
 import { estimateTokensFromText } from "../src/context/brief.mjs";
 import { validateConfig } from "../src/contracts.mjs";
 
@@ -39,6 +43,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(HERE, "..", "src", "cli.mjs");
 const ENTRY = "bias-workflow-context";
 const RESULT = "bias-workflow-result";
+const EARLIER = "bias-workflow-earlier";
 
 type Policy = ReturnType<typeof createContextPolicy>;
 // Shape of a validated workflow config as far as the agreement summary needs it (contracts.mjs is JS).
@@ -156,6 +161,28 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     const reason = event.reason === "manual" ? "manual" : "over-budget";
     p.recordCompaction({ reason });
     if (!event.fromExtension) pi.appendEntry(ENTRY, { kind: "default-summary", reason });
+    // The card holds copies of the text: the renderer gets the entry alone, not the session.
+    try {
+      const turns = recentTurns(ctx.sessionManager.getBranch(), event.compactionEntry.firstKeptEntryId);
+      if (turns.length) pi.appendEntry(EARLIER, { turns });
+    } catch { /* display only */ }
+  });
+
+  // The conversation the compaction took off the screen. Collapsed it is one line.
+  pi.registerEntryRenderer<{ turns: { user: string; assistant: string }[] }>(EARLIER, (entry, { expanded, keyHint }, theme) => {
+    const turns = entry.data?.turns ?? [];
+    if (!turns.length) return undefined;
+    const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text));
+    const count = `${turns.length} ${turns.length === 1 ? "turn" : "turns"} before the compaction, shown here only`;
+    box.addChild(new Text(`${theme.fg("customMessageLabel", theme.bold("[earlier conversation]"))} ${theme.fg("customMessageText", count)}${expanded ? "" : ` (${keyHint("app.tools.expand", "to expand")})`}`, 0, 0));
+    if (!expanded) return box;
+    for (const turn of turns) {
+      box.addChild(new Spacer(1));
+      if (turn.user) box.addChild(new Text(`${theme.fg("accent", theme.bold("You"))}\n${turn.user}`, 0, 0));
+      if (turn.user && turn.assistant) box.addChild(new Spacer(1));
+      if (turn.assistant) box.addChild(new Markdown(turn.assistant, 0, 0, getMarkdownTheme(), { color: (text) => theme.fg("customMessageText", text) }));
+    }
+    return box;
   });
 
   // A compaction that failed or had nothing to compact is recorded as evidence; nothing retries it.

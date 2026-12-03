@@ -92,3 +92,23 @@ export function userMessageText(message) {
   if (typeof c === 'string') return c;
   return Array.isArray(c) ? c.filter((p) => p && p.type === 'text').map((p) => p.text ?? '').join('\n') : '';
 }
+
+// The conversation a compaction removes from the screen, for the display-only card: the last `turns`
+// user messages before `firstKeptEntryId` (the compaction's own id when nothing is kept), each with
+// the last assistant text that followed it. Tool calls, tool results and thinking are left out.
+export function recentTurns(branchEntries, firstKeptEntryId, turns = 10) {
+  const entries = branchEntries ?? [];
+  const cut = entries.findIndex((e) => e.id === firstKeptEntryId);
+  const out = [];
+  let answer = '';
+  for (let i = (cut < 0 ? entries.length : cut) - 1; i >= 0 && out.length < turns; i--) {
+    const m = entries[i].type === 'message' ? entries[i].message : null;
+    if (m?.role === 'assistant' && !answer && Array.isArray(m.content)) answer = m.content.filter((p) => p && p.type === 'text').map((p) => p.text ?? '').join('\n').trim();
+    else if (m?.role === 'user') {
+      const user = userMessageText(m).trim();
+      if (user || answer) out.push({ user, assistant: answer });
+      answer = '';
+    }
+  }
+  return out.reverse();
+}

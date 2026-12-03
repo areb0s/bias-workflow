@@ -256,7 +256,32 @@ test('loadContextConfig: project file wins over user file, invalid JSON reported
   assert.ok(broken.problems[0].includes('bias-workflow.json'));
 });
 
-import { prepareBriefRequest, acceptBrief, modelKeyOf, keptMessagesAfter, outputLimitFor } from '../src/context/hook.mjs';
+import { prepareBriefRequest, acceptBrief, modelKeyOf, keptMessagesAfter, outputLimitFor, recentTurns } from '../src/context/hook.mjs';
+
+test('recentTurns: the last user turns before the cut, each with its final assistant text', () => {
+  const user = (id, text) => ({ id, type: 'message', message: { role: 'user', content: [{ type: 'text', text }] } });
+  const asst = (id, ...parts) => ({ id, type: 'message', message: { role: 'assistant', content: parts } });
+  const text = (t) => ({ type: 'text', text: t });
+  const entries = [
+    user('u1', 'first'), asst('a1', { type: 'thinking', thinking: 'hidden' }, { type: 'toolCall', name: 'bash' }),
+    { id: 't1', type: 'message', message: { role: 'toolResult', content: [text('tool output')] } },
+    asst('a2', text('working')), asst('a3', text('answer one')),
+    { id: 'c0', type: 'compaction', summary: 'old' }, { id: 'x1', type: 'custom', customType: 'other', data: {} },
+    user('u2', 'second'), asst('a4', { type: 'toolCall', name: 'read' }),
+    user('u3', 'third'), asst('a5', text('answer three')),
+    { id: 'c1', type: 'compaction', summary: 'new' },
+    user('u4', 'after'),
+  ];
+  // Brief-only compaction: the cut is the compaction itself; earlier compactions do not stop the walk.
+  assert.deepEqual(recentTurns(entries, 'c1'), [{ user: 'first', assistant: 'answer one' }, { user: 'second', assistant: '' }, { user: 'third', assistant: 'answer three' }]);
+  assert.deepEqual(recentTurns(entries, 'c1', 2), [{ user: 'second', assistant: '' }, { user: 'third', assistant: 'answer three' }]);
+  // Default summary keeping recent entries: only what precedes the first kept entry is on the card.
+  assert.deepEqual(recentTurns(entries, 'u3'), [{ user: 'first', assistant: 'answer one' }, { user: 'second', assistant: '' }]);
+  // An unknown id falls back to the whole branch; no entries give no turns.
+  assert.equal(recentTurns(entries, 'zzz').length, 4);
+  assert.deepEqual(recentTurns([], 'c1'), []);
+  assert.deepEqual(recentTurns(undefined, 'c1'), []);
+});
 
 test('hook: nothing is carried; the messages Pi would have kept, custom messages included, join the writer\'s conversation', () => {
   const { config, problems } = normalizeConfig({});
