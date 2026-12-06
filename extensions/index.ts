@@ -2,12 +2,12 @@
  * bias-workflow extension entry (v2).
  *
  * 1. Context policy: replaces Pi's accumulating compaction summary with a brief for the next unit
- *    of work (src/context/brief.mjs, prompt v4), triggered by an absolute token budget on growth since
+ *    of work (src/context/brief.mjs, prompt v5), triggered by an absolute token budget on growth since
  *    the measured baseline (default 24K, per-model overrides). The brief is written by the session
- *    model as its next turn in the live conversation (same system prompt, tools and messages, plus
- *    the handoff instruction as the last user message), the way the grounding paper's harness does;
- *    not by a separate call reading a serialized transcript. The new context is the brief alone: the
- *    messages Pi would have kept verbatim go into the writer's conversation instead. A finished run
+ *    model as its next turn in the live conversation (the session's own request, plus the handoff
+ *    instruction as the last user message), the way the grounding paper's harness does; not by a
+ *    separate call reading a serialized transcript. The new context is the brief alone: the
+ *    messages Pi would have kept verbatim are part of the writer's conversation instead. A finished run
  *    does not compact: the main session judges its result with the conversation that produced the
  *    spec still in context. On any failure the handler returns nothing and Pi's default compaction runs.
  *    Pi redraws the chat from the model's context after a compaction, so a brief-only compaction
@@ -36,7 +36,7 @@ import { AssistantMessageComponent, convertToLlm, getMarkdownTheme, UserMessageC
 import { type Component, Container, Spacer } from "@earendil-works/pi-tui";
 // Engine modules are plain ESM .mjs (tested without Pi); the extension is glue only.
 import { loadContextConfig, createContextPolicy } from "../src/context/policy.mjs";
-import { prepareBriefRequest, acceptBrief, modelKeyOf, outputLimitFor, promptTokensOf, recentTurns, userMessageText } from "../src/context/hook.mjs";
+import { prepareBriefRequest, acceptBrief, livePrefixOf, modelKeyOf, outputLimitFor, promptTokensOf, recentTurns, userMessageText, withLivePrefix } from "../src/context/hook.mjs";
 import { estimateTokensFromText } from "../src/context/brief.mjs";
 import { validateConfig } from "../src/contracts.mjs";
 
@@ -94,9 +94,14 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     return policy;
   }
 
+  // Tool declarations and system prompt of the session's last request, as the provider received them.
+  let livePrefix: ReturnType<typeof livePrefixOf> = null;
+  pi.on("before_provider_request", (event) => { livePrefix = livePrefixOf(event.payload); });
+
   pi.on("session_start", (_event, ctx) => {
     policy = null;
     lastUserText = "";
+    livePrefix = null;
     const p = ensurePolicy(ctx);
     // Restore the reference point from this session's records: the last compaction, the last
     // measured baseline after it, and the last measured size so growth since then is carried.
@@ -145,22 +150,20 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     // Diagnostics go into the session as custom entries (headless runs have no UI).
     const diag = (data: Record<string, unknown>) => { try { pi.appendEntry(ENTRY, { kind: "brief-diagnostic", ...data }); } catch { /* best effort */ } };
     if (!model) { diag({ problem: "no model for the brief" }); if (ctx.hasUI) ctx.ui.notify("bias-workflow: no model for the brief; default compaction", "warning"); return; }
-    const { preparation, branchEntries, signal } = event;
+    const { preparation, signal } = event;
     try {
-      const request = prepareBriefRequest({ preparation, branchEntries });
-      // Same request shape as the live session: its system prompt, the tools declared to it (tool
-      // calls in the history need their declarations), the conversation, then the instruction.
-      const active = new Set(pi.getActiveTools());
-      const tools = pi.getAllTools().filter((t) => active.has(t.name)).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters as object }));
+      // The session's own request plus the instruction: Pi's projection is the list the session's
+      // requests are built from, and the fixed prefix is the one its last request was sent with.
+      const request = prepareBriefRequest({ preparation, conversation: ctx.sessionManager.buildSessionProjection().messages });
       const messages = [...convertToLlm(request.messages), { role: "user" as const, content: [{ type: "text" as const, text: request.instruction }], timestamp: Date.now() }];
-      diag({ stage: "request", handoff: request.handoff.kind, messages: messages.length, tools: tools.length, instructionChars: request.instruction.length, model: modelKeyOf(model) });
+      diag({ stage: "request", handoff: request.handoff.kind, messages: messages.length, livePrefix: livePrefix !== null, instructionChars: request.instruction.length, model: modelKeyOf(model) });
       // No output cap of ours: the model's own limit applies, lowered only when the window has less room.
       const maxTokens = outputLimitFor({ modelMaxTokens: model.maxTokens, windowCeiling: resolved.windowCeiling, inputTokens: preparation.tokensBefore + estimateTokensFromText(request.instruction) });
-      const response = await ctx.modelRegistry.complete(model, { systemPrompt: ctx.getSystemPrompt(), messages, tools }, { ...(maxTokens === undefined ? {} : { maxTokens }), signal, sessionId: ctx.sessionManager.getSessionId() });
+      const response = await ctx.modelRegistry.complete(model, { messages }, { ...(maxTokens === undefined ? {} : { maxTokens }), signal, sessionId: ctx.sessionManager.getSessionId(), onPayload: (payload: unknown) => withLivePrefix(payload, livePrefix) });
       const text = response.content.filter((c): c is { type: "text"; text: string } => c.type === "text").map((c) => c.text).join("\n");
       const accepted = acceptBrief(text);
       if (!accepted.ok) { diag({ problem: "brief rejected", problems: accepted.problems, stopReason: response.stopReason, toolCalls: response.content.filter((c) => c.type === "toolCall").length, textChars: text.length, head: text.slice(0, 300), usage: response.usage ?? null, maxTokens: maxTokens ?? null }); if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief rejected (${accepted.problems.join("; ")}); default compaction`, "warning"); return; }
-      pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, keptMessagesBriefed: request.keptMessages, briefTokens: accepted.tokens, tokensBefore: preparation.tokensBefore, reason: event.reason, model: modelKeyOf(model) });
+      pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, briefTokens: accepted.tokens, tokensBefore: preparation.tokensBefore, reason: event.reason, model: modelKeyOf(model) });
       // Pi records the id as given; null makes a compaction that keeps no preceding entries (typed as string, documented as nullable).
       return { compaction: { summary: accepted.brief!, firstKeptEntryId: request.firstKeptEntryId as unknown as string, tokensBefore: preparation.tokensBefore, usage: response.usage } };
     } catch (error) {

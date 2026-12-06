@@ -1,39 +1,48 @@
 // Glue between Pi's `session_before_compact` preparation and the brief module. Pure: the extension
-// supplies the preparation, the branch entries and the model call; this file decides what to ask
-// and whether to accept the answer.
-import { buildHandoffInstruction, classifyHandoff, validateBrief } from './brief.mjs';
+// supplies the preparation, the session's conversation and the model call; this file decides what to
+// ask and whether to accept the answer.
+import { briefInstructions, classifyHandoff, validateBrief } from './brief.mjs';
 
 export const modelKeyOf = (model) => (model ? `${model.provider}/${model.id}` : null);
 
-// Messages Pi planned to keep (from its `compaction.keepRecentTokens` cut point to the end of the
-// branch). Pi leaves them out of `messagesToSummarize` because they would stay verbatim; this hook
-// keeps nothing, so they must reach the brief instead, or the newest work is lost. Custom messages
-// (extension-injected context such as bias-memory recall) are included the way Pi's projection
-// includes them in `messagesToSummarize`; `convertToLlm` renders them as user messages.
-export function keptMessagesAfter(branchEntries, firstKeptEntryId) {
-  const entries = branchEntries ?? [];
-  const start = entries.findIndex((e) => e.id === firstKeptEntryId);
-  if (start < 0) return [];
-  const out = [];
-  for (const e of entries.slice(start)) {
-    if (e.type === 'message' && e.message && e.message.role !== 'system') out.push(e.message);
-    else if (e.type === 'custom_message') out.push({ role: 'custom', customType: e.customType, content: e.content ?? [], display: e.display, details: e.details, timestamp: typeof e.timestamp === 'string' ? Date.parse(e.timestamp) : e.timestamp });
-  }
-  return out;
+// Build the model request for one compaction. The brief is the session model's next turn in the live
+// conversation, so the request is the session's own request plus one user message, and the provider
+// can serve everything before that message from its prompt cache. A cache hit needs the request to
+// match the earlier one from its first byte, which takes two things:
+//  - the conversation: `conversation` is Pi's projection of the session, the list every request of
+//    the session is built from (system messages, the previous compaction summary as the first user
+//    message, then everything since, custom messages and the messages Pi would have kept included).
+//    A list rebuilt from the compaction preparation put the previous brief at the end instead.
+//  - the fixed prefix: see livePrefixOf.
+// `instruction` is the user message appended after the conversation. The new context is the brief
+// alone: no earlier message is carried (firstKeptEntryId null for Pi). The baseline after a
+// compaction is the fixed prefix plus the brief.
+export function prepareBriefRequest({ preparation, conversation }) {
+  const handoff = classifyHandoff(preparation.previousSummary);
+  return { messages: [...conversation], instruction: briefInstructions({ handoff }), handoff, firstKeptEntryId: null };
 }
 
-// Build the model request for one compaction. The brief is
-// the session model's next turn in the live conversation: `messages` are the conversation so far
-// and `instruction` is the user message appended after them. The new context is the brief alone: no
-// earlier message is carried (firstKeptEntryId null for Pi), so the messages Pi would have kept join
-// the conversation the writer sees. The baseline after a compaction is then the fixed prefix plus the brief.
-export function prepareBriefRequest({ preparation, branchEntries }) {
-  const kept = keptMessagesAfter(branchEntries, preparation.firstKeptEntryId);
-  const messages = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages, ...kept];
-  const firstKeptEntryId = null;
-  const handoff = classifyHandoff(preparation.previousSummary);
-  const instruction = buildHandoffInstruction({ previousHandoff: handoff });
-  return { messages, instruction, handoff, firstKeptEntryId, keptMessages: kept.length };
+// The fixed prefix of a provider request as it was sent: the tool declarations and the system prompt.
+// Pi shapes both per request, after the session projection: a `before_agent_start` handler can replace
+// the prompt for one run (and the replacement is gone once the run has settled, which is when the
+// budget trigger compacts), and tool loadouts hide declarations. An extension sees neither step, only
+// the outcome in `before_provider_request`. So the extension records the prefix of the session's last
+// request there and the brief request is sent with it. Returns null for a payload without either.
+export function livePrefixOf(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const { model, tools, system } = payload;
+  if (typeof model !== 'string' || (tools === undefined && system === undefined)) return null;
+  return { model, tools, system };
+}
+
+// The brief request's payload with the recorded prefix in place of its own. Undefined (the payload
+// stays as built) when nothing is recorded or the model differs.
+export function withLivePrefix(payload, live) {
+  if (!live || !payload || typeof payload !== 'object' || payload.model !== live.model) return undefined;
+  const out = { ...payload };
+  if (live.tools !== undefined) out.tools = live.tools;
+  if (live.system !== undefined) out.system = live.system;
+  return out;
 }
 
 // Accept or refuse a generated brief. Refusal means the caller falls back to Pi's default summary.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BRIEF_SECTIONS, BRIEF_PROMPT_VERSION, briefInstructions, buildHandoffInstruction, classifyHandoff, DEFAULT_CONTEXT_CONFIG, isBrief, normalizeConfig, resolveForModel, shouldTrigger, validateBrief } from '../src/context/brief.mjs';
+import { BRIEF_SECTIONS, BRIEF_PROMPT_VERSION, briefInstructions, classifyHandoff, DEFAULT_CONTEXT_CONFIG, isBrief, normalizeConfig, resolveForModel, shouldTrigger, validateBrief } from '../src/context/brief.mjs';
 import { createContextPolicy, loadContextConfig } from '../src/context/policy.mjs';
 
 const goodBrief = BRIEF_SECTIONS.map((s) => `## ${s}\n- x`).join('\n');
@@ -86,19 +86,20 @@ test('brief prompt v5: written by the working model as its next turn; memories a
   assert.doesNotMatch(withSummary, /<previous-brief>|<user-messages>|\(summary\)|constraint/i);
 });
 
-test('buildHandoffInstruction: no serialized conversation; classifies the previous handoff; no harvested user messages', () => {
-  const fromSummary = buildHandoffInstruction({ previousBrief: 'Pi narrative summary' });
-  assert.doesNotMatch(fromSummary, /<conversation>|<user-messages/);
-  assert.match(fromSummary, /^<previous-summary>\nPi narrative summary\n<\/previous-summary>\n\nStop work\./);
-
-  const fromBrief = buildHandoffInstruction({ previousBrief: goodBrief });
-  assert.match(fromBrief, /^<previous-brief>/);
-  assert.doesNotMatch(fromBrief, /<user-messages/);
-
-  const fresh = buildHandoffInstruction({ previousBrief: null });
+test('the instruction never embeds the previous handoff or the conversation; classifyHandoff and isBrief', () => {
+  // The previous handoff is already the first user message of the conversation (Pi's compaction summary), so the instruction only points at it.
+  const fromBrief = briefInstructions({ handoff: classifyHandoff(goodBrief) });
+  assert.match(fromBrief, /^Stop work\./);
+  assert.match(fromBrief, /This conversation starts with your previous brief \(the compacted summary in <summary>\)/);
+  assert.equal(fromBrief.includes(goodBrief), false);
+  const fromSummary = briefInstructions({ handoff: classifyHandoff('Pi narrative summary') });
+  assert.match(fromSummary, /^Stop work\./);
+  assert.match(fromSummary, /starts with a compacted summary \(in <summary>\) that was written by a different process and is NOT a brief/);
+  assert.doesNotMatch(fromSummary, /Pi narrative summary|<conversation>|<user-messages|<previous-/);
+  const fresh = briefInstructions();
   assert.match(fresh, /^Stop work\./);
-  assert.doesNotMatch(fresh, /<previous-/);
   assert.match(fresh, /There is no previous handoff/);
+  assert.doesNotMatch(fresh, /<summary>|<previous-/);
   assert.deepEqual(classifyHandoff('   '), { kind: 'none', text: null });
   assert.equal(isBrief(goodBrief), true);
   assert.equal(isBrief('## Task\n## Plan and completion criteria\n## State\n## Open decisions\n## Pointers'), false);
@@ -232,7 +233,31 @@ test('loadContextConfig: project file wins over user file, invalid JSON reported
   assert.ok(broken.problems[0].includes('bias-workflow.json'));
 });
 
-import { prepareBriefRequest, acceptBrief, modelKeyOf, keptMessagesAfter, outputLimitFor, recentTurns } from '../src/context/hook.mjs';
+import { prepareBriefRequest, acceptBrief, livePrefixOf, modelKeyOf, outputLimitFor, recentTurns, withLivePrefix } from '../src/context/hook.mjs';
+
+test('live prefix: the brief request is sent with the tool declarations and system prompt of the session\'s last request', () => {
+  const tools = [{ name: 'write', cache_control: { type: 'ephemeral' } }], system = [{ type: 'text', text: 'prompt for this run' }];
+  const sent = { model: 'm-1', max_tokens: 64000, stream: true, tools, system, messages: [{ role: 'user', content: 'hi' }], thinking: { type: 'adaptive' } };
+  const live = livePrefixOf(sent);
+  assert.deepEqual(Object.keys(live).sort(), ['model', 'system', 'tools']);
+  assert.equal(live.tools, tools); assert.equal(live.system, system); // as sent, not copies
+  // Payloads that are not a request with a prefix record nothing.
+  for (const bad of [null, undefined, 'x', {}, { model: 'm-1' }, { tools, system }]) assert.equal(livePrefixOf(bad), null);
+  assert.deepEqual(livePrefixOf({ model: 'm-1', tools }), { model: 'm-1', tools, system: undefined });
+
+  // The brief payload keeps its own conversation and limits; only the prefix is replaced.
+  const own = { model: 'm-1', max_tokens: 8000, stream: true, tools: [{ name: 'read' }, { name: 'write' }], system: [{ type: 'text', text: 'base prompt' }], messages: [{ role: 'user', content: 'hi' }, { role: 'user', content: 'Stop work.' }] };
+  const out = withLivePrefix(own, live);
+  assert.equal(out.tools, tools); assert.equal(out.system, system);
+  assert.equal(out.messages, own.messages); assert.equal(out.max_tokens, 8000); assert.equal('thinking' in out, false);
+  assert.notEqual(out, own); assert.equal(own.system[0].text, 'base prompt'); // the built payload is not mutated
+  // A recorded prefix without a system prompt leaves the payload's own in place.
+  assert.equal(withLivePrefix(own, { model: 'm-1', tools, system: undefined }).system, own.system);
+  // Nothing recorded, another model, or a payload that is not an object: the payload stays as built (undefined = no replacement).
+  assert.equal(withLivePrefix(own, null), undefined);
+  assert.equal(withLivePrefix(own, { ...live, model: 'm-2' }), undefined);
+  assert.equal(withLivePrefix('raw', live), undefined);
+});
 
 test('recentTurns: the last user turns before the cut, each with its final assistant text', () => {
   const user = (id, text) => ({ id, type: 'message', message: { role: 'user', content: [{ type: 'text', text }] } });
@@ -259,56 +284,43 @@ test('recentTurns: the last user turns before the cut, each with its final assis
   assert.deepEqual(recentTurns(undefined, 'c1'), []);
 });
 
-test('hook: nothing is carried; the messages Pi would have kept, custom messages included, join the writer\'s conversation', () => {
+test('hook: the request is the session\'s own conversation, unchanged and in order, plus the instruction; nothing is carried', () => {
   const msg = (role, text, ts) => ({ role, content: [{ type: 'text', text }], timestamp: ts });
-  const older = msg('user', '먼저 한 일', 1000), cutUser = msg('user', '최근 작업 시작', 2000), cutAsst = msg('assistant', '최근 결과', 3000), sys = msg('system', 'prompt', 2500);
-  const recallContent = [{ type: 'text', text: 'bm-123 recalled' }];
-  const branchEntries = [
-    { type: 'message', id: 'a', timestamp: '1970-01-01T00:00:01.000Z', message: older },
-    { type: 'message', id: 'b', timestamp: '1970-01-01T00:00:02.000Z', message: cutUser },
-    { type: 'custom_message', id: 'r', timestamp: '1970-01-01T00:00:02.200Z', customType: 'bias-memory-recall', content: recallContent, display: false, details: { ids: ['bm-123'] } },
-    { type: 'message', id: 's', timestamp: '1970-01-01T00:00:02.500Z', message: sys },
-    { type: 'custom', id: 'd', timestamp: '1970-01-01T00:00:02.700Z', customType: 'bias-workflow-context', data: {} },
-    { type: 'message', id: 'c', timestamp: '1970-01-01T00:00:03.000Z', message: cutAsst },
-  ];
-  const recall = { role: 'custom', customType: 'bias-memory-recall', content: recallContent, display: false, details: { ids: ['bm-123'] }, timestamp: 2200 };
-  assert.deepEqual(keptMessagesAfter(branchEntries, 'b'), [cutUser, recall, cutAsst]);
-  assert.deepEqual(keptMessagesAfter(branchEntries, 'zzz'), []);
-  // Pi planned to keep 'b' onward; the hook briefs them too and keeps no preceding entry.
-  const preparation = { messagesToSummarize: [older], turnPrefixMessages: [], previousSummary: undefined, tokensBefore: 50000, firstKeptEntryId: 'b' };
-  const request = prepareBriefRequest({ preparation, branchEntries });
-  assert.deepEqual(request.messages, [older, cutUser, recall, cutAsst]);
+  // Pi's projection: the system message (prompt and tool declarations), the previous compaction summary, then everything since.
+  const sys = { role: 'system', content: '', sections: [{ name: 'base', text: 'prompt' }], toolsAdded: [{ name: 'write', description: 'w', parameters: {} }, { name: 'read', description: 'r', parameters: {} }], timestamp: 0 };
+  const summary = { role: 'compactionSummary', summary: goodBrief, tokensBefore: 40000, timestamp: 500 };
+  const older = msg('user', '먼저 한 일', 1000), cutUser = msg('user', '최근 작업 시작', 2000), cutAsst = msg('assistant', '최근 결과', 3000);
+  const recall = { role: 'custom', customType: 'bias-memory-recall', content: [{ type: 'text', text: 'bm-123 recalled' }], display: false, details: { ids: ['bm-123'] }, timestamp: 2200 };
+  const conversation = [sys, summary, older, cutUser, recall, cutAsst];
+  // Pi planned to keep 'cutUser' onward; the request carries the whole conversation whatever Pi planned, and keeps no entry.
+  const preparation = { messagesToSummarize: [older], turnPrefixMessages: [], previousSummary: goodBrief, tokensBefore: 50000, firstKeptEntryId: 'b' };
+  const request = prepareBriefRequest({ preparation, conversation });
+  assert.deepEqual(request.messages, conversation);
+  for (let i = 0; i < conversation.length; i++) assert.equal(request.messages[i], conversation[i]); // same objects: nothing rebuilt
+  assert.notEqual(request.messages, conversation);
   assert.equal(request.firstKeptEntryId, null);
-  assert.equal(request.keptMessages, 3);
-  // The instruction is a separate final user message; the conversation is not serialized into it.
+  assert.deepEqual(Object.keys(request).sort(), ['firstKeptEntryId', 'handoff', 'instruction', 'messages']);
+  // The instruction is a separate final user message; neither the conversation nor the previous brief is serialized into it.
   assert.match(request.instruction, /^Stop work\./);
-  assert.doesNotMatch(request.instruction, /<conversation>|먼저 한 일/);
-  assert.equal('build' in request, false);
-  // No kept span (cut id unknown): the brief input is just what Pi handed over.
-  const none = prepareBriefRequest({ preparation: { ...preparation, firstKeptEntryId: 'zzz' }, branchEntries });
-  assert.deepEqual(none.messages, [older]);
-  assert.equal(none.firstKeptEntryId, null);
-  assert.equal(none.keptMessages, 0);
+  assert.doesNotMatch(request.instruction, /<conversation>|먼저 한 일|<previous-/);
+  assert.equal(request.instruction.includes(goodBrief), false);
+  assert.equal(request.handoff.kind, 'brief');
 });
 test('hook: the previous handoff is classified and no user messages are harvested; acceptance validates structure', () => {
   const { config } = normalizeConfig({});
   const resolved = resolveForModel(config, 'p/m', 200000);
-  const msg = (role, text, ts) => ({ role, content: [{ type: 'text', text }], timestamp: ts });
-  const old = msg('user', '품질 우선으로 해', 1000), mid = msg('assistant', 'ok', 2000), recent = msg('user', '다음 단계 진행', 3000);
-  const branchEntries = [
-    { type: 'message', id: 'a', timestamp: '1970-01-01T00:00:01.000Z', message: old },
-    { type: 'message', id: 'b', timestamp: '1970-01-01T00:00:02.000Z', message: mid },
-    { type: 'message', id: 'c', timestamp: '1970-01-01T00:00:03.000Z', message: recent },
-  ];
+  const recent = { role: 'user', content: [{ type: 'text', text: '다음 단계 진행' }], timestamp: 3000 };
+  const piSummary = { role: 'compactionSummary', summary: 'Pi narrative summary', tokensBefore: 40000, timestamp: 500 };
   const preparation = { messagesToSummarize: [recent], turnPrefixMessages: [], previousSummary: 'Pi narrative summary', tokensBefore: 50000, firstKeptEntryId: 'c' };
-  const req = prepareBriefRequest({ preparation, branchEntries });
+  const req = prepareBriefRequest({ preparation, conversation: [piSummary, recent] });
   assert.equal(req.handoff.kind, 'summary');
   assert.equal('candidates' in req, false); assert.equal('harvest' in req, false);
-  // The older user message is outside the window and stays outside the request.
-  assert.match(req.instruction, /<previous-summary>/); assert.doesNotMatch(req.instruction, /품질 우선으로 해|<user-messages/);
+  assert.match(req.instruction, /is NOT a brief/); assert.doesNotMatch(req.instruction, /Pi narrative summary|<user-messages/);
   const briefText = goodBrief;
-  const fromBrief = prepareBriefRequest({ preparation: { ...preparation, previousSummary: briefText }, branchEntries });
-  assert.equal(fromBrief.handoff.kind, 'brief'); assert.match(fromBrief.instruction, /^<previous-brief>/);
+  const fromBrief = prepareBriefRequest({ preparation: { ...preparation, previousSummary: briefText }, conversation: [{ ...piSummary, summary: briefText }, recent] });
+  assert.equal(fromBrief.handoff.kind, 'brief'); assert.match(fromBrief.instruction, /starts with your previous brief/);
+  const first = prepareBriefRequest({ preparation: { ...preparation, previousSummary: undefined }, conversation: [recent] });
+  assert.equal(first.handoff.kind, 'none'); assert.match(first.instruction, /There is no previous handoff/);
   assert.equal(acceptBrief(briefText).ok, true);
   assert.equal(acceptBrief(briefText + '\n' + 'y'.repeat(400000)).ok, true);
   assert.equal(acceptBrief('').ok, false);

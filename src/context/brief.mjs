@@ -111,9 +111,9 @@ export function classifyHandoff(text) {
 // did the work answers it with the brief as its next turn. Replaces Pi's summary prompt entirely.
 export function briefInstructions({ handoff = { kind: 'none' } } = {}) {
   const handoffRule = handoff.kind === 'brief'
-    ? 'Your previous brief is provided in <previous-brief>. Everything in it is re-selected from scratch: keep what the next work still needs, drop finished or superseded items.'
+    ? 'This conversation starts with your previous brief (the compacted summary in <summary>). Everything in it is re-selected from scratch: keep what the next work still needs, drop finished or superseded items.'
     : handoff.kind === 'summary'
-      ? 'The previous handoff in <previous-summary> was written by a different process and is NOT a brief. Use it for state, decisions and pointers, and select from it what the next work still needs.'
+      ? 'This conversation starts with a compacted summary (in <summary>) that was written by a different process and is NOT a brief. Use it for state, decisions and pointers, and select from it what the next work still needs.'
       : 'There is no previous handoff.';
   return `Stop work. Write only a handoff BRIEF for yourself; do not call tools and do not run commands. This conversation will reset to the system prompt plus this brief, and nothing else from it survives. Files on disk, run directories and bias-memory memories stay available after the reset and can be read again; anything you know only from this conversation must be in the brief or pointed to by it.
 
@@ -148,16 +148,6 @@ Use this EXACT format:
 
 ## Pointers
 - [path | run id | memory id (bm-...) | session entry range] — [what is there]`;
-}
-
-// Build the text of the final user message appended to the live conversation: optional previous
-// handoff, then the instructions. The conversation itself is passed as messages, not serialized
-// into this text. `previousBrief` is accepted for backward compatibility and classified automatically.
-export function buildHandoffInstruction({ previousHandoff, previousBrief }) {
-  const handoff = previousHandoff ?? classifyHandoff(previousBrief);
-  const tag = handoff.kind === 'brief' ? 'previous-brief' : handoff.kind === 'summary' ? 'previous-summary' : null;
-  const prev = tag ? `<${tag}>\n${handoff.text}\n</${tag}>\n\n` : '';
-  return `${prev}${briefInstructions({ handoff })}`;
 }
 
 // Rough token estimate consistent with Pi's heuristic (about 4 characters per token).
