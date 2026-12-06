@@ -36,7 +36,7 @@ import { AssistantMessageComponent, convertToLlm, getMarkdownTheme, UserMessageC
 import { type Component, Container, Spacer } from "@earendil-works/pi-tui";
 // Engine modules are plain ESM .mjs (tested without Pi); the extension is glue only.
 import { loadContextConfig, createContextPolicy } from "../src/context/policy.mjs";
-import { prepareBriefRequest, acceptBrief, livePrefixOf, modelKeyOf, outputLimitFor, promptTokensOf, recentTurns, userMessageText, withLivePrefix } from "../src/context/hook.mjs";
+import { prepareBriefRequest, acceptBrief, livePrefixOf, modelKeyOf, outputLimitFor, promptTokensOf, recentTurns, replayAssistantTexts, userMessageText, withLivePrefix } from "../src/context/hook.mjs";
 import { estimateTokensFromText } from "../src/context/brief.mjs";
 import { validateConfig } from "../src/contracts.mjs";
 
@@ -188,7 +188,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
   // The conversation the compaction took off the screen, drawn the way Pi draws live chat (same
   // components, same spacing), then a rule marking where the compaction happened. Always in full:
   // it stands in for the chat, so there is no collapsed form.
-  pi.registerEntryRenderer<{ turns: { user: string; assistant: string }[] }>(EARLIER, (entry, _options, theme) => {
+  pi.registerEntryRenderer<{ turns: { user: string; assistants?: string[]; assistant?: string }[] }>(EARLIER, (entry, _options, theme) => {
     const turns = entry.data?.turns ?? [];
     if (!turns.length) return undefined;
     const chat = new Container();
@@ -198,8 +198,11 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
         if (chat.children.length) chat.addChild(new Spacer(1));
         chat.addChild(new UserMessageComponent(turn.user, getMarkdownTheme()));
       }
-      // The component reads `content` and `stopReason` only; the stored turn has no other message fields.
-      if (turn.assistant) chat.addChild(new AssistantMessageComponent({ role: "assistant", content: [{ type: "text", text: turn.assistant }], stopReason: "stop" } as ConstructorParameters<typeof AssistantMessageComponent>[0], false, getMarkdownTheme()));
+      // Keep message boundaries, including progress and background-triggered follow-ups.
+      // Older persisted entries contain a single `assistant` string instead of `assistants`.
+      for (const text of replayAssistantTexts(turn)) {
+        chat.addChild(new AssistantMessageComponent({ role: "assistant", content: [{ type: "text", text }], stopReason: "stop" } as ConstructorParameters<typeof AssistantMessageComponent>[0], false, getMarkdownTheme()));
+      }
     }
     chat.addChild(new Spacer(1));
     chat.addChild(labelledRule("compact", (text) => theme.fg("dim", text)));

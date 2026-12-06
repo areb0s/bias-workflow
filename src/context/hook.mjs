@@ -80,20 +80,30 @@ export function userMessageText(message) {
 
 // The conversation a compaction removes from the screen, for the display-only entry: the last `turns`
 // user messages before `firstKeptEntryId` (the compaction's own id when nothing is kept), each with
-// the last assistant text that followed it. Tool calls, tool results and thinking are left out.
+// every assistant text that followed it, in chronological order (including progress and background
+// follow-ups). Tool calls, tool results, thinking and custom replay entries are left out.
 export function recentTurns(branchEntries, firstKeptEntryId, turns = 10) {
   const entries = branchEntries ?? [];
   const cut = entries.findIndex((e) => e.id === firstKeptEntryId);
   const out = [];
-  let answer = '';
+  let answers = [];
   for (let i = (cut < 0 ? entries.length : cut) - 1; i >= 0 && out.length < turns; i--) {
     const m = entries[i].type === 'message' ? entries[i].message : null;
-    if (m?.role === 'assistant' && !answer && Array.isArray(m.content)) answer = m.content.filter((p) => p && p.type === 'text').map((p) => p.text ?? '').join('\n').trim();
-    else if (m?.role === 'user') {
+    if (m?.role === 'assistant' && Array.isArray(m.content)) {
+      const text = m.content.filter((p) => p && p.type === 'text').map((p) => p.text ?? '').join('\n').trim();
+      if (text) answers.push(text);
+    } else if (m?.role === 'user') {
       const user = userMessageText(m).trim();
-      if (user || answer) out.push({ user, assistant: answer });
-      answer = '';
+      if (user || answers.length) out.push({ user, assistants: answers.reverse() });
+      answers = [];
     }
   }
   return out.reverse();
+}
+
+// Read both current replay lists and the single-answer shape persisted by older versions.
+// An explicit list takes precedence, so a legacy field cannot duplicate an answer.
+export function replayAssistantTexts(turn) {
+  const texts = Array.isArray(turn?.assistants) ? turn.assistants : [turn?.assistant];
+  return texts.filter((text) => typeof text === 'string' && text.trim());
 }

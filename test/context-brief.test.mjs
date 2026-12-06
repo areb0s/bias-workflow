@@ -233,7 +233,7 @@ test('loadContextConfig: project file wins over user file, invalid JSON reported
   assert.ok(broken.problems[0].includes('bias-workflow.json'));
 });
 
-import { prepareBriefRequest, acceptBrief, livePrefixOf, modelKeyOf, outputLimitFor, recentTurns, withLivePrefix } from '../src/context/hook.mjs';
+import { prepareBriefRequest, acceptBrief, livePrefixOf, modelKeyOf, outputLimitFor, recentTurns, replayAssistantTexts, withLivePrefix } from '../src/context/hook.mjs';
 
 test('live prefix: the brief request is sent with the tool declarations and system prompt of the session\'s last request', () => {
   const tools = [{ name: 'write', cache_control: { type: 'ephemeral' } }], system = [{ type: 'text', text: 'prompt for this run' }];
@@ -259,7 +259,7 @@ test('live prefix: the brief request is sent with the tool declarations and syst
   assert.equal(withLivePrefix('raw', live), undefined);
 });
 
-test('recentTurns: the last user turns before the cut, each with its final assistant text', () => {
+test('recentTurns: the last user turns before the cut, with every assistant text in order', () => {
   const user = (id, text) => ({ id, type: 'message', message: { role: 'user', content: [{ type: 'text', text }] } });
   const asst = (id, ...parts) => ({ id, type: 'message', message: { role: 'assistant', content: parts } });
   const text = (t) => ({ type: 'text', text: t });
@@ -274,14 +274,82 @@ test('recentTurns: the last user turns before the cut, each with its final assis
     user('u4', 'after'),
   ];
   // Brief-only compaction: the cut is the compaction itself; earlier compactions do not stop the walk.
-  assert.deepEqual(recentTurns(entries, 'c1'), [{ user: 'first', assistant: 'answer one' }, { user: 'second', assistant: '' }, { user: 'third', assistant: 'answer three' }]);
-  assert.deepEqual(recentTurns(entries, 'c1', 2), [{ user: 'second', assistant: '' }, { user: 'third', assistant: 'answer three' }]);
+  assert.deepEqual(recentTurns(entries, 'c1'), [{ user: 'first', assistants: ['working', 'answer one'] }, { user: 'second', assistants: [] }, { user: 'third', assistants: ['answer three'] }]);
+  assert.deepEqual(recentTurns(entries, 'c1', 2), [{ user: 'second', assistants: [] }, { user: 'third', assistants: ['answer three'] }]);
   // Default summary keeping recent entries: only what precedes the first kept entry is on the card.
-  assert.deepEqual(recentTurns(entries, 'u3'), [{ user: 'first', assistant: 'answer one' }, { user: 'second', assistant: '' }]);
+  assert.deepEqual(recentTurns(entries, 'u3'), [{ user: 'first', assistants: ['working', 'answer one'] }, { user: 'second', assistants: [] }]);
   // An unknown id falls back to the whole branch; no entries give no turns.
   assert.equal(recentTurns(entries, 'zzz').length, 4);
   assert.deepEqual(recentTurns([], 'c1'), []);
   assert.deepEqual(recentTurns(undefined, 'c1'), []);
+});
+
+test('recentTurns: background follow-ups do not replace substantive answers or duplicate old replay', () => {
+  const message = (id, role, ...content) => ({ id, type: 'message', message: { role, content } });
+  const text = (text) => ({ type: 'text', text });
+  const entries = [
+    message('u', 'user', text('request')),
+    message('a', 'assistant', text('substantive answer')),
+    { id: 'n1', type: 'custom_message', customType: 'subagent-notify', content: 'finished', display: false },
+    message('b', 'assistant', text('follow-up one')),
+    { id: 'n2', type: 'custom_message', customType: 'bias-workflow-result', content: 'finished', display: true },
+    message('c', 'assistant', text('follow-up two')),
+    { id: 'old', type: 'compaction', summary: 'old brief' },
+    { id: 'replay', type: 'custom', customType: 'bias-workflow-earlier', data: { turns: [{ user: 'request', assistant: 'do not copy' }] } },
+    message('d', 'assistant', text('after earlier compaction')),
+    { id: 'cut', type: 'compaction', summary: 'new brief' },
+    message('after', 'assistant', text('retained answer')),
+  ];
+  const before = structuredClone(entries);
+  const expected = [{ user: 'request', assistants: ['substantive answer', 'follow-up one', 'follow-up two', 'after earlier compaction'] }];
+  assert.deepEqual(recentTurns(entries, 'cut'), expected);
+  assert.deepEqual(recentTurns(entries.slice(0, -1), null), expected);
+  assert.deepEqual(recentTurns(entries, 'c'), [{ user: 'request', assistants: ['substantive answer', 'follow-up one'] }]);
+  assert.deepEqual(entries, before); // Display selection never rewrites the source history.
+  const userNotice = entries.slice(0, 4).map((e) => e.id === 'n1' ? message('n1', 'user', text('finished')) : e);
+  assert.deepEqual(recentTurns(userNotice, null), [
+    { user: 'request', assistants: ['substantive answer'] },
+    { user: 'finished', assistants: ['follow-up one'] },
+  ]);
+});
+
+test('recentTurns: preserve text alongside tools, omit non-text and empty messages', () => {
+  const entries = [
+    { id: 'u', type: 'message', message: { role: 'user', content: 'request' } },
+    { id: 'a', type: 'message', message: { role: 'assistant', content: [
+      { type: 'thinking', thinking: 'private reasoning' },
+      { type: 'text', text: 'progress' }, { type: 'toolCall', name: 'read' }, { type: 'text', text: 'more progress' },
+    ] } },
+    { id: 't', type: 'message', message: { role: 'toolResult', content: [{ type: 'text', text: 'tool output' }] } },
+    { id: 'b', type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', name: 'bash' }] } },
+    { id: 'empty', type: 'message', message: { role: 'assistant', content: [null, { type: 'text', text: '  ' }] } },
+    { id: 'missing', type: 'message', message: { role: 'assistant' } },
+    { id: 'c', type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'final answer' }] } },
+  ];
+  assert.deepEqual(recentTurns(entries, null), [{ user: 'request', assistants: ['progress\nmore progress', 'final answer'] }]);
+});
+
+test('replayAssistantTexts: current lists and legacy single-answer entries both render without duplication', () => {
+  const current = { user: 'request', assistants: ['progress', 'answer', 'follow-up'] };
+  assert.deepEqual(replayAssistantTexts(current), current.assistants);
+  assert.deepEqual(replayAssistantTexts({ assistant: 'legacy answer' }), ['legacy answer']);
+  assert.deepEqual(replayAssistantTexts({ ...current, assistant: 'legacy answer' }), current.assistants);
+  assert.deepEqual(replayAssistantTexts({ assistants: [], assistant: 'legacy answer' }), []);
+  assert.deepEqual(replayAssistantTexts({ assistants: [null, '', '  ', 42, 'answer'] }), ['answer']);
+  for (const empty of [undefined, null, {}, { assistant: '' }, { assistant: '  ' }]) {
+    assert.deepEqual(replayAssistantTexts(empty), []);
+  }
+});
+
+test('recentTurns: the default limit counts user turns, not assistant messages', () => {
+  const entries = Array.from({ length: 12 }, (_, i) => [
+    { id: `u${i}`, type: 'message', message: { role: 'user', content: `question ${i}` } },
+    ...['progress', 'answer', 'follow-up'].map((label, j) => ({ id: `a${i}-${j}`, type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: `${label} ${i}` }] } })),
+  ]).flat();
+  assert.deepEqual(recentTurns(entries, null), Array.from({ length: 10 }, (_, n) => {
+    const i = n + 2;
+    return { user: `question ${i}`, assistants: [`progress ${i}`, `answer ${i}`, `follow-up ${i}`] };
+  }));
 });
 
 test('hook: the request is the session\'s own conversation, unchanged and in order, plus the instruction; nothing is carried', () => {
