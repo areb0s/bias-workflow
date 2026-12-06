@@ -2,24 +2,8 @@
 // supplies the preparation, the branch entries and the model call; this file decides what to ask
 // and whether to accept the answer.
 import { buildHandoffInstruction, classifyHandoff, validateBrief } from './brief.mjs';
-import { harvestUserMessages } from './harvest.mjs';
 
 export const modelKeyOf = (model) => (model ? `${model.provider}/${model.id}` : null);
-
-// Which entries are still in the window: identity with the prepared messages when possible,
-// otherwise anything at or after the first summarized message's timestamp.
-function windowEntryIds(branchEntries, messages) {
-  const inWindow = new Set(messages);
-  const ids = new Set();
-  let earliest = Infinity;
-  for (const m of messages) if (Number.isFinite(m?.timestamp) && m.timestamp < earliest) earliest = m.timestamp;
-  for (const e of branchEntries ?? []) {
-    if (e.type !== 'message') continue;
-    const ts = typeof e.timestamp === 'string' ? Date.parse(e.timestamp) : e.timestamp;
-    if (inWindow.has(e.message) || (Number.isFinite(ts) && ts >= earliest)) ids.add(e.id);
-  }
-  return ids;
-}
 
 // Messages Pi planned to keep (from its `compaction.keepRecentTokens` cut point to the end of the
 // branch). Pi leaves them out of `messagesToSummarize` because they would stay verbatim; this hook
@@ -38,26 +22,18 @@ export function keptMessagesAfter(branchEntries, firstKeptEntryId) {
   return out;
 }
 
-// Build the model request for one compaction. `resolved` comes from resolveForModel(). The brief is
+// Build the model request for one compaction. The brief is
 // the session model's next turn in the live conversation: `messages` are the conversation so far
 // and `instruction` is the user message appended after them. The new context is the brief alone: no
 // earlier message is carried (firstKeptEntryId null for Pi), so the messages Pi would have kept join
 // the conversation the writer sees. The baseline after a compaction is then the fixed prefix plus the brief.
-export function prepareBriefRequest({ preparation, branchEntries, resolved }) {
+export function prepareBriefRequest({ preparation, branchEntries }) {
   const kept = keptMessagesAfter(branchEntries, preparation.firstKeptEntryId);
   const messages = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages, ...kept];
   const firstKeptEntryId = null;
   const handoff = classifyHandoff(preparation.previousSummary);
-  let candidates = [];
-  let harvest = null;
-  if (handoff.kind !== 'brief') {
-    const excludeIds = windowEntryIds(branchEntries, messages);
-    const h = harvestUserMessages(branchEntries, { excludeIds, maxTotalTokens: resolved.candidateMaxTokens });
-    candidates = h.candidates;
-    harvest = { total: h.total, dropped: h.dropped, tokensEst: h.tokensEst };
-  }
-  const instruction = buildHandoffInstruction({ previousHandoff: handoff, candidates });
-  return { messages, instruction, handoff, candidates, harvest, firstKeptEntryId, keptMessages: kept.length };
+  const instruction = buildHandoffInstruction({ previousHandoff: handoff });
+  return { messages, instruction, handoff, firstKeptEntryId, keptMessages: kept.length };
 }
 
 // Accept or refuse a generated brief. Refusal means the caller falls back to Pi's default summary.

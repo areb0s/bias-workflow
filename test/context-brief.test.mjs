@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BRIEF_SECTIONS, BRIEF_PROMPT_VERSION, briefInstructions, buildHandoffInstruction, classifyHandoff, DEFAULT_CONTEXT_CONFIG, extractConstraints, isBrief, normalizeConfig, resolveForModel, shouldTrigger, validateBrief } from '../src/context/brief.mjs';
-import { harvestUserMessages, userTextOf } from '../src/context/harvest.mjs';
+import { BRIEF_SECTIONS, BRIEF_PROMPT_VERSION, briefInstructions, buildHandoffInstruction, classifyHandoff, DEFAULT_CONTEXT_CONFIG, isBrief, normalizeConfig, resolveForModel, shouldTrigger, validateBrief } from '../src/context/brief.mjs';
 import { createContextPolicy, loadContextConfig } from '../src/context/policy.mjs';
 
 const goodBrief = BRIEF_SECTIONS.map((s) => `## ${s}\n- x`).join('\n');
@@ -25,6 +24,11 @@ test('normalizeConfig: defaults, overrides and validation; the budget is the onl
   assert.equal('briefMaxTokens' in capped.config, false);
   assert.deepEqual(capped.config.modelOverrides, { 'a/b': { budgetTokens: 30000 } });
   assert.equal('briefMaxTokens' in resolveForModel(capped.config, 'a/b', 1000000), false);
+  // So is the cap of the removed user-message harvest.
+  const harvested = normalizeConfig({ candidateMaxTokens: 6000 });
+  assert.deepEqual(harvested.problems, []);
+  assert.equal('candidateMaxTokens' in harvested.config, false);
+  assert.equal('candidateMaxTokens' in resolveForModel(harvested.config, 'a/b', 1000000), false);
   const bad = normalizeConfig({ budgetTokens: -1, modelOverrides: [] });
   assert.ok(bad.problems.some((p) => p.includes('budgetTokens')));
   assert.ok(!bad.problems.some((p) => p.includes('keepRecentTokens')));
@@ -56,8 +60,9 @@ test('shouldTrigger: growth over the baseline, window ceiling as the last resort
   assert.equal(shouldTrigger({ ...base, tokens: NaN, baseline: 1 }).reason, 'unknown-size');
 });
 
-test('brief prompt v4: written by the working model as its next turn; memories are pointer targets; standing constraints only', () => {
-  assert.equal(BRIEF_PROMPT_VERSION, 4);
+test('brief prompt v5: written by the working model as its next turn; memories are pointer targets; no section carries user sentences', () => {
+  assert.equal(BRIEF_PROMPT_VERSION, 5);
+  assert.deepEqual(BRIEF_SECTIONS, ['Task', 'State', 'Plan and completion criteria', 'Open decisions', 'Pointers']);
   const withBrief = briefInstructions({ handoff: { kind: 'brief', text: goodBrief } });
   assert.match(withBrief, /^Stop work\. Write only a handoff BRIEF for yourself; do not call tools/);
   assert.match(withBrief, /You wrote the assistant turns above/);
@@ -67,32 +72,26 @@ test('brief prompt v4: written by the working model as its next turn; memories a
   assert.match(withBrief, /memory id \(bm-\.\.\.\)/);
   assert.match(withBrief, /- Dead ends:/);
   assert.match(withBrief, /not a summary of what happened/);
-  assert.match(withBrief, /STANDING instructions/);
-  assert.match(withBrief, /NOT constraints: a bare go-ahead or retry/);
-  assert.match(withBrief, /Copy each constraint sentence EXACTLY as the user wrote it/);
-  assert.match(withBrief, /Instruction files such as AGENTS.md are pointers, not user constraints/);
-  assert.match(withBrief, /stays, unchanged, unless a later user message explicitly withdraws it/);
+  assert.match(withBrief, /- \[the current request\(s\), quoted exactly\]/);
+  assert.match(withBrief, /Everything in it is re-selected from scratch: keep what the next work still needs/);
+  // The user-constraints item is gone: no section, no quoting rule, no carry-forward rule.
+  assert.doesNotMatch(withBrief, /User constraints|constraint|STANDING|withdraws/i);
   // No length limit: no word or token number, only the selection rule.
-  assert.match(withBrief, /There is no length target\. Include only what the next work needs, and point to files, runs and memories instead of copying their content/);
-  assert.match(withBrief, /The "User constraints" section is never shortened/);
+  assert.match(withBrief, /There is no length target\. Include only what the next work needs, and point to files, runs and memories instead of copying their content\.\n/);
   assert.doesNotMatch(withBrief, /Hard limit|\d+ words|\d+ tokens/);
   for (const s of BRIEF_SECTIONS) assert.ok(withBrief.includes(`## ${s}`), s);
 
-  const withSummary = briefInstructions({ handoff: { kind: 'summary', text: 'old' }, hasCandidates: true });
-  assert.match(withSummary, /is NOT a brief: its statements about user constraints are paraphrases/);
-  assert.match(withSummary, /- \(summary\) \[the summary's wording\]/);
-  assert.match(withSummary, /<user-messages>/);
-  assert.doesNotMatch(withSummary, /<previous-brief>/);
+  const withSummary = briefInstructions({ handoff: { kind: 'summary', text: 'old' } });
+  assert.match(withSummary, /is NOT a brief\. Use it for state, decisions and pointers/);
+  assert.doesNotMatch(withSummary, /<previous-brief>|<user-messages>|\(summary\)|constraint/i);
 });
 
-test('buildHandoffInstruction: no serialized conversation; classifies the previous handoff and only attaches candidates at a transition', () => {
-  const cands = [{ timestamp: '2026-11-01T00:00:00Z', text: '품질 우선' }];
-  const fromSummary = buildHandoffInstruction({ previousBrief: 'Pi narrative summary', candidates: cands });
-  assert.doesNotMatch(fromSummary, /<conversation>/);
-  assert.match(fromSummary, /^<previous-summary>\nPi narrative summary\n<\/previous-summary>\n\n<user-messages/);
-  assert.match(fromSummary, /<user-messages[^>]*>\n\[2026-11-01T00:00:00Z\] 품질 우선\n<\/user-messages>\n\nStop work\./);
+test('buildHandoffInstruction: no serialized conversation; classifies the previous handoff; no harvested user messages', () => {
+  const fromSummary = buildHandoffInstruction({ previousBrief: 'Pi narrative summary' });
+  assert.doesNotMatch(fromSummary, /<conversation>|<user-messages/);
+  assert.match(fromSummary, /^<previous-summary>\nPi narrative summary\n<\/previous-summary>\n\nStop work\./);
 
-  const fromBrief = buildHandoffInstruction({ previousBrief: goodBrief, candidates: cands });
+  const fromBrief = buildHandoffInstruction({ previousBrief: goodBrief });
   assert.match(fromBrief, /^<previous-brief>/);
   assert.doesNotMatch(fromBrief, /<user-messages/);
 
@@ -102,10 +101,14 @@ test('buildHandoffInstruction: no serialized conversation; classifies the previo
   assert.match(fresh, /There is no previous handoff/);
   assert.deepEqual(classifyHandoff('   '), { kind: 'none', text: null });
   assert.equal(isBrief(goodBrief), true);
-  assert.equal(isBrief('## Task\n## State\n## User constraints'), false);
+  assert.equal(isBrief('## Task\n## Plan and completion criteria\n## State\n## Open decisions\n## Pointers'), false);
+  // A brief written under v4 carries one more section and is still a brief, not a foreign summary.
+  const v4Brief = ['Task', 'User constraints', 'State', 'Plan and completion criteria', 'Open decisions', 'Pointers'].map((s) => `## ${s}\n- x`).join('\n');
+  assert.equal(isBrief(v4Brief), true);
+  assert.equal(classifyHandoff(v4Brief).kind, 'brief');
 });
 
-test('validateBrief and extractConstraints', () => {
+test('validateBrief: sections present and in order; length is not judged', () => {
   assert.equal(validateBrief(goodBrief).ok, true);
   const missing = validateBrief('## Task\n- x');
   assert.equal(missing.ok, false);
@@ -115,33 +118,6 @@ test('validateBrief and extractConstraints', () => {
   assert.equal(huge.ok, true);
   assert.equal(huge.tokens > 100000, true);
   assert.equal(validateBrief('   ').ok, false);
-  const brief = '## Task\n- "do x"\n\n## User constraints\n- "그렇게 진행해봐 너무 과도한 진행만 제한하고"\n- (summary) keep packages disabled\n- "품질 우선"\n\n## State\n- Now: y';
-  assert.deepEqual(extractConstraints(brief), ['그렇게 진행해봐 너무 과도한 진행만 제한하고', '품질 우선']);
-  assert.deepEqual(extractConstraints('no section'), []);
-});
-
-test('harvestUserMessages: user text only, excluded ids, injected wrappers skipped, bounded by dropping longest', () => {
-  const e = (id, role, content, ts = '2026-11-01T00:00:00Z') => ({ type: 'message', id, timestamp: ts, message: { role, content } });
-  const entries = [
-    e('a', 'user', [{ type: 'text', text: '  첫 번째 규칙\n두 줄  ' }]),
-    e('b', 'assistant', 'reply'),
-    e('c', 'user', '<system-reminder>injected</system-reminder>'),
-    e('d', 'user', 'x'.repeat(1000)),
-    e('e', 'user', 'in window'),
-    { type: 'compaction', id: 'f', summary: 's' },
-    e('g', 'user', [{ type: 'image', data: '...' }]),
-  ];
-  assert.equal(userTextOf(entries[0].message), '  첫 번째 규칙\n두 줄  ');
-  assert.equal(userTextOf(entries[1].message), null);
-  const h = harvestUserMessages(entries, { excludeIds: new Set(['e']), maxCharsPerMessage: 50, maxTotalTokens: 100000 });
-  assert.deepEqual(h.candidates.map((c) => c.id), ['a', 'd']);
-  assert.equal(h.candidates[0].text, '첫 번째 규칙 ⏎ 두 줄');
-  assert.equal(h.candidates[1].text.length, 51);
-  assert.equal(h.dropped, 0);
-  const bounded = harvestUserMessages(entries, { maxCharsPerMessage: 400, maxTotalTokens: 40 });
-  assert.deepEqual(bounded.candidates.map((c) => c.id), ['a', 'e']);
-  assert.equal(bounded.dropped, 1);
-  assert.equal(bounded.total, 3);
 });
 
 test('createContextPolicy: the budget is growth since a measured baseline, so the fixed prefix never counts', () => {
@@ -284,9 +260,6 @@ test('recentTurns: the last user turns before the cut, each with its final assis
 });
 
 test('hook: nothing is carried; the messages Pi would have kept, custom messages included, join the writer\'s conversation', () => {
-  const { config, problems } = normalizeConfig({});
-  assert.deepEqual(problems, []);
-  const resolved = resolveForModel(config, 'p/m', 200000);
   const msg = (role, text, ts) => ({ role, content: [{ type: 'text', text }], timestamp: ts });
   const older = msg('user', '먼저 한 일', 1000), cutUser = msg('user', '최근 작업 시작', 2000), cutAsst = msg('assistant', '최근 결과', 3000), sys = msg('system', 'prompt', 2500);
   const recallContent = [{ type: 'text', text: 'bm-123 recalled' }];
@@ -303,7 +276,7 @@ test('hook: nothing is carried; the messages Pi would have kept, custom messages
   assert.deepEqual(keptMessagesAfter(branchEntries, 'zzz'), []);
   // Pi planned to keep 'b' onward; the hook briefs them too and keeps no preceding entry.
   const preparation = { messagesToSummarize: [older], turnPrefixMessages: [], previousSummary: undefined, tokensBefore: 50000, firstKeptEntryId: 'b' };
-  const request = prepareBriefRequest({ preparation, branchEntries, resolved });
+  const request = prepareBriefRequest({ preparation, branchEntries });
   assert.deepEqual(request.messages, [older, cutUser, recall, cutAsst]);
   assert.equal(request.firstKeptEntryId, null);
   assert.equal(request.keptMessages, 3);
@@ -312,12 +285,12 @@ test('hook: nothing is carried; the messages Pi would have kept, custom messages
   assert.doesNotMatch(request.instruction, /<conversation>|먼저 한 일/);
   assert.equal('build' in request, false);
   // No kept span (cut id unknown): the brief input is just what Pi handed over.
-  const none = prepareBriefRequest({ preparation: { ...preparation, firstKeptEntryId: 'zzz' }, branchEntries, resolved });
+  const none = prepareBriefRequest({ preparation: { ...preparation, firstKeptEntryId: 'zzz' }, branchEntries });
   assert.deepEqual(none.messages, [older]);
   assert.equal(none.firstKeptEntryId, null);
   assert.equal(none.keptMessages, 0);
 });
-test('hook: transition harvests user messages outside the window; brief handoff carries no candidates; acceptance validates structure', () => {
+test('hook: the previous handoff is classified and no user messages are harvested; acceptance validates structure', () => {
   const { config } = normalizeConfig({});
   const resolved = resolveForModel(config, 'p/m', 200000);
   const msg = (role, text, ts) => ({ role, content: [{ type: 'text', text }], timestamp: ts });
@@ -328,14 +301,14 @@ test('hook: transition harvests user messages outside the window; brief handoff 
     { type: 'message', id: 'c', timestamp: '1970-01-01T00:00:03.000Z', message: recent },
   ];
   const preparation = { messagesToSummarize: [recent], turnPrefixMessages: [], previousSummary: 'Pi narrative summary', tokensBefore: 50000, firstKeptEntryId: 'c' };
-  const req = prepareBriefRequest({ preparation, branchEntries, resolved });
+  const req = prepareBriefRequest({ preparation, branchEntries });
   assert.equal(req.handoff.kind, 'summary');
-  assert.deepEqual(req.candidates.map((c) => c.id), ['a']);
-  assert.equal(req.harvest.total, 1);
-  assert.match(req.instruction, /<previous-summary>/); assert.match(req.instruction, /품질 우선으로 해/);
-  const briefText = ['Task', 'User constraints', 'State', 'Plan and completion criteria', 'Open decisions', 'Pointers'].map((s) => `## ${s}\n- x`).join('\n');
-  const fromBrief = prepareBriefRequest({ preparation: { ...preparation, previousSummary: briefText }, branchEntries, resolved });
-  assert.equal(fromBrief.handoff.kind, 'brief'); assert.deepEqual(fromBrief.candidates, []); assert.equal(fromBrief.harvest, null);
+  assert.equal('candidates' in req, false); assert.equal('harvest' in req, false);
+  // The older user message is outside the window and stays outside the request.
+  assert.match(req.instruction, /<previous-summary>/); assert.doesNotMatch(req.instruction, /품질 우선으로 해|<user-messages/);
+  const briefText = goodBrief;
+  const fromBrief = prepareBriefRequest({ preparation: { ...preparation, previousSummary: briefText }, branchEntries });
+  assert.equal(fromBrief.handoff.kind, 'brief'); assert.match(fromBrief.instruction, /^<previous-brief>/);
   assert.equal(acceptBrief(briefText).ok, true);
   assert.equal(acceptBrief(briefText + '\n' + 'y'.repeat(400000)).ok, true);
   assert.equal(acceptBrief('').ok, false);
