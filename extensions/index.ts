@@ -65,12 +65,12 @@ type WorkflowConfig = {
 };
 type Launch = { id: string; configFile: string; output: string; pid: number | null; startedAt: string; status: "running" | "completed" | "failed"; exitCode: number | null };
 
-// A full-width rule with a centred ASCII label: `──────── compact ────────`.
+// A full-width rule, optionally with a centred ASCII label: `──────── compact ────────`.
 function labelledRule(label: string, color: (text: string) => string): Component {
   return {
     render(width) {
       const room = Math.max(0, width - 2);
-      const middle = room >= label.length + 4 ? ` ${label} ` : "";
+      const middle = label && room >= label.length + 4 ? ` ${label} ` : "";
       const left = Math.floor((room - middle.length) / 2);
       return [` ${color("─".repeat(left) + middle + "─".repeat(room - middle.length - left))}`];
     },
@@ -185,8 +185,8 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     } catch { /* display only */ }
   });
 
-  // The conversation the compaction took off the screen, drawn the way Pi draws live chat (same
-  // components, same spacing), then a rule marking where the compaction happened. Always in full:
+  // The conversation the compaction took off the screen, drawn with Pi's live chat components,
+  // with rules between consecutive replies and at the compaction boundary. Always in full:
   // it stands in for the chat, so there is no collapsed form.
   pi.registerEntryRenderer<{ turns: { user: string; assistants?: string[]; assistant?: string }[] }>(EARLIER, (entry, _options, theme) => {
     const turns = entry.data?.turns ?? [];
@@ -200,7 +200,11 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
       }
       // Keep message boundaries, including progress and background-triggered follow-ups.
       // Older persisted entries contain a single `assistant` string instead of `assistants`.
-      for (const text of replayAssistantTexts(turn)) {
+      for (const [index, text] of replayAssistantTexts(turn).entries()) {
+        if (index > 0) {
+          chat.addChild(new Spacer(1));
+          chat.addChild(labelledRule("", (text) => theme.fg("dim", text)));
+        }
         chat.addChild(new AssistantMessageComponent({ role: "assistant", content: [{ type: "text", text }], stopReason: "stop" } as ConstructorParameters<typeof AssistantMessageComponent>[0], false, getMarkdownTheme()));
       }
     }
