@@ -1,6 +1,6 @@
 ---
 name: bias-workflow
-description: Route coding requests by how much is still undecided. Concretize the request with the user before changing anything, do fully specified work directly, and propose the bias_workflow engine (parallel candidates, trusted checks, independent evaluation) when one attempt could lock in the wrong shape. Use for coding requests; the engine itself runs only when the user chooses it.
+description: Route coding requests by how much is still undecided. Concretize the request with the user before changing anything, do fully specified work directly, and propose the bias_workflow engine (parallel candidates, trusted checks, independent evaluation) when the design is left open and several designs would fit, however small the change. Use for coding requests; the engine itself runs only when the user chooses it.
 ---
 
 # Bias Workflow
@@ -13,7 +13,7 @@ The main session keeps judgment and the user's intent. It does not reduce the re
 |---|---|
 | Everything needed is explicit and the change is mechanical | Do it directly. Investigate just enough to edit safely, verify, report. No questions, no engine. |
 | A material decision is open: user-visible behavior, source of truth, owner, acceptable failure, scope | Concretize below, then do the work directly once nothing is open. |
-| The deliverable is non-trivial and one attempt could fix the wrong shape, and its requirements can be checked by commands | Concretize, then **propose** the engine with the reason. The user chooses; without their choice, do the work directly. |
+| The design is left open: more than one design would satisfy the request and they would fail in different places, and the requirements can be checked by commands. The amount of code does not decide this; a small change with several plausible designs qualifies | Concretize, then **propose** the engine with the reason. The user chooses; without their choice, do the work directly. |
 | The user asks for the workflow, candidates, or comparison | Concretize, then use the engine. |
 
 Never infer permission to stage, commit, push, publish, deploy, or discard work.
