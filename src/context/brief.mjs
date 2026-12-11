@@ -93,17 +93,27 @@ export function shouldTrigger({ tokens, baseline = null, budgetTokens, windowCei
 export const BRIEF_SECTIONS = ['Task', 'State', 'Plan and completion criteria', 'Open decisions', 'Pointers'];
 export const BRIEF_PROMPT_VERSION = 5;
 
-// A section heading counts only at the start of a line, so a body sentence that mentions a heading is
-// not taken for one. Returns the position of the first such line, or -1.
-const headingIndex = (text, section) => text.search(new RegExp(`^## ${section}`, 'm'));
+// The section headings must appear in order. A heading counts only at the start of a line, and each one
+// is searched from the previous heading on, so a body that repeats a heading (in a sentence, or on a
+// line of its own inside a quoted block) cannot put the real headings out of order.
+function sectionProblems(text) {
+  const problems = [];
+  let from = 0;
+  for (const section of BRIEF_SECTIONS) {
+    const heading = new RegExp(`^## ${section}`, 'gm');
+    heading.lastIndex = from;
+    const found = heading.exec(text);
+    if (found) { from = found.index + found[0].length; continue; }
+    heading.lastIndex = 0;
+    problems.push(`${heading.test(text) ? 'section out of order' : 'missing section'}: ${section}`);
+  }
+  return problems;
+}
 
 // A previous handoff is a brief when it carries our section headings in order (a v4 brief, which has
 // one more section, still is one); anything else (Pi's summary, a foreign extension's text) is a summary.
 export function isBrief(text) {
-  if (!text) return false;
-  let last = -1;
-  for (const section of BRIEF_SECTIONS) { const i = headingIndex(text, section); if (i < 0 || i < last) return false; last = i; }
-  return true;
+  return Boolean(text) && sectionProblems(text).length === 0;
 }
 
 export function classifyHandoff(text) {
@@ -160,14 +170,7 @@ export const estimateTokensFromText = (text) => Math.ceil((text ?? '').length / 
 // Structural check of a brief: all sections present and in order. Does not judge content or length;
 // `tokens` is the estimate, returned for the record.
 export function validateBrief(text) {
-  const problems = [];
-  let last = -1;
-  for (const section of BRIEF_SECTIONS) {
-    const idx = headingIndex(text, section);
-    if (idx < 0) problems.push(`missing section: ${section}`);
-    else if (idx < last) problems.push(`section out of order: ${section}`);
-    else last = idx;
-  }
+  const problems = sectionProblems(text);
   const tokens = estimateTokensFromText(text);
   if (!text.trim()) problems.push('empty brief');
   return { ok: problems.length === 0, problems, tokens };

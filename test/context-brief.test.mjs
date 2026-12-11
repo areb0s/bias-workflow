@@ -125,6 +125,13 @@ test('validateBrief: sections present and in order; length is not judged', () =>
   assert.notEqual(quoting, goodBrief);
   assert.deepEqual(validateBrief(quoting).problems, []);
   assert.equal(isBrief(quoting), true);
+  // A heading repeated on a line of its own (a quoted block) before its real place does not reject the brief either.
+  const fenced = goodBrief.replace('## Task\n', '## Task\n```\n## Pointers\n## State\n```\n');
+  assert.notEqual(fenced, goodBrief);
+  assert.deepEqual(validateBrief(fenced).problems, []);
+  assert.equal(isBrief(fenced), true);
+  // Real headings in the wrong order are still reported as such.
+  assert.deepEqual(validateBrief('## Task\n## Plan and completion criteria\n## State\n## Open decisions\n## Pointers').problems, ['section out of order: Plan and completion criteria']);
   const inline = validateBrief('## Task\n- x\n## State\n- the rest: ## Plan and completion criteria, ## Open decisions, ## Pointers');
   assert.deepEqual(inline.problems, ['missing section: Plan and completion criteria', 'missing section: Open decisions', 'missing section: Pointers']);
 });
