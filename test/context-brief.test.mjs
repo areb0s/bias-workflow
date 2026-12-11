@@ -119,6 +119,14 @@ test('validateBrief: sections present and in order; length is not judged', () =>
   assert.equal(huge.ok, true);
   assert.equal(huge.tokens > 100000, true);
   assert.equal(validateBrief('   ').ok, false);
+  // A heading counts only at the start of a line: a body sentence that mentions a later heading does not
+  // put the sections out of order, and a heading that appears only inside a sentence is still missing.
+  const quoting = goodBrief.replace('## State\n', '## State\n- Note: the last heading is "## Pointers" and comes after "## Open decisions".\n');
+  assert.notEqual(quoting, goodBrief);
+  assert.deepEqual(validateBrief(quoting).problems, []);
+  assert.equal(isBrief(quoting), true);
+  const inline = validateBrief('## Task\n- x\n## State\n- the rest: ## Plan and completion criteria, ## Open decisions, ## Pointers');
+  assert.deepEqual(inline.problems, ['missing section: Plan and completion criteria', 'missing section: Open decisions', 'missing section: Pointers']);
 });
 
 test('createContextPolicy: the budget is growth since a measured baseline, so the fixed prefix never counts', () => {

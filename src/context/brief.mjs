@@ -93,12 +93,16 @@ export function shouldTrigger({ tokens, baseline = null, budgetTokens, windowCei
 export const BRIEF_SECTIONS = ['Task', 'State', 'Plan and completion criteria', 'Open decisions', 'Pointers'];
 export const BRIEF_PROMPT_VERSION = 5;
 
+// A section heading counts only at the start of a line, so a body sentence that mentions a heading is
+// not taken for one. Returns the position of the first such line, or -1.
+const headingIndex = (text, section) => text.search(new RegExp(`^## ${section}`, 'm'));
+
 // A previous handoff is a brief when it carries our section headings in order (a v4 brief, which has
 // one more section, still is one); anything else (Pi's summary, a foreign extension's text) is a summary.
 export function isBrief(text) {
   if (!text) return false;
   let last = -1;
-  for (const section of BRIEF_SECTIONS) { const i = text.indexOf(`## ${section}`); if (i < 0 || i < last) return false; last = i; }
+  for (const section of BRIEF_SECTIONS) { const i = headingIndex(text, section); if (i < 0 || i < last) return false; last = i; }
   return true;
 }
 
@@ -159,7 +163,7 @@ export function validateBrief(text) {
   const problems = [];
   let last = -1;
   for (const section of BRIEF_SECTIONS) {
-    const idx = text.indexOf(`## ${section}`);
+    const idx = headingIndex(text, section);
     if (idx < 0) problems.push(`missing section: ${section}`);
     else if (idx < last) problems.push(`section out of order: ${section}`);
     else last = idx;
