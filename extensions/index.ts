@@ -9,7 +9,8 @@
  *    separate call reading a serialized transcript. The new context is the brief alone: the
  *    messages Pi would have kept verbatim are part of the writer's conversation instead. A finished run
  *    does not compact: the main session judges its result with the conversation that produced the
- *    spec still in context. On any failure the handler returns nothing and Pi's default compaction runs.
+ *    spec still in context. When no brief is produced the compaction is cancelled and the budget
+ *    trigger tries again at the next idle point; Pi's default compaction runs only for an overflowed context.
  *    Pi redraws the chat from the model's context after a compaction, so a brief-only compaction
  *    leaves the screen empty; a display-only custom entry (never sent to the model, never read by
  *    a later brief) redraws the last turns there with Pi's own chat components, closed by a
@@ -36,7 +37,7 @@ import { AssistantMessageComponent, convertToLlm, getMarkdownTheme, UserMessageC
 import { type Component, Container, Spacer } from "@earendil-works/pi-tui";
 // Engine modules are plain ESM .mjs (tested without Pi); the extension is glue only.
 import { loadContextConfig, createContextPolicy } from "../src/context/policy.mjs";
-import { prepareBriefRequest, acceptBrief, livePrefixOf, modelKeyOf, outputLimitFor, promptTokensOf, recentTurns, replayAssistantTexts, userMessageText, withLivePrefix } from "../src/context/hook.mjs";
+import { prepareBriefRequest, acceptBrief, briefFailureResult, livePrefixOf, modelKeyOf, outputLimitFor, promptTokensOf, recentTurns, replayAssistantTexts, userMessageText, withLivePrefix } from "../src/context/hook.mjs";
 import { estimateTokensFromText } from "../src/context/brief.mjs";
 import { validateConfig } from "../src/contracts.mjs";
 
@@ -140,7 +141,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     try { pi.appendEntry(ENTRY, { kind: "baseline", tokens: baseline, promptTokens, userMessageTokens, carriedGrowth: carried, source: "first-response", model: modelKeyOf(ctx.model) }); } catch { /* best effort */ }
   });
 
-  // Brief-style compaction. Returning undefined falls back to Pi's default summary.
+  // Brief-style compaction. Without a brief the compaction is cancelled (see briefFailureResult).
   pi.on("session_before_compact", async (event, ctx) => {
     const p = ensurePolicy(ctx);
     const resolved = p.resolved;
@@ -149,7 +150,9 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     const model = ctx.model;
     // Diagnostics go into the session as custom entries (headless runs have no UI).
     const diag = (data: Record<string, unknown>) => { try { pi.appendEntry(ENTRY, { kind: "brief-diagnostic", ...data }); } catch { /* best effort */ } };
-    if (!model) { diag({ problem: "no model for the brief" }); if (ctx.hasUI) ctx.ui.notify("bias-workflow: no model for the brief; default compaction", "warning"); return; }
+    const failure = briefFailureResult(event.reason);
+    const next = failure ? "compaction cancelled, retried at the next turn end" : "default compaction";
+    if (!model) { diag({ problem: "no model for the brief" }); if (ctx.hasUI) ctx.ui.notify(`bias-workflow: no model for the brief; ${next}`, "warning"); return failure; }
     const { preparation, signal } = event;
     try {
       // The session's own request plus the instruction: Pi's projection is the list the session's
@@ -162,14 +165,14 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
       const response = await ctx.modelRegistry.complete(model, { messages }, { ...(maxTokens === undefined ? {} : { maxTokens }), signal, sessionId: ctx.sessionManager.getSessionId(), onPayload: (payload: unknown) => withLivePrefix(payload, livePrefix) });
       const text = response.content.filter((c): c is { type: "text"; text: string } => c.type === "text").map((c) => c.text).join("\n");
       const accepted = acceptBrief(text);
-      if (!accepted.ok) { diag({ problem: "brief rejected", problems: accepted.problems, stopReason: response.stopReason, toolCalls: response.content.filter((c) => c.type === "toolCall").length, textChars: text.length, head: text.slice(0, 300), usage: response.usage ?? null, maxTokens: maxTokens ?? null }); if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief rejected (${accepted.problems.join("; ")}); default compaction`, "warning"); return; }
+      if (!accepted.ok) { diag({ problem: "brief rejected", problems: accepted.problems, stopReason: response.stopReason, toolCalls: response.content.filter((c) => c.type === "toolCall").length, textChars: text.length, head: text.slice(0, 300), usage: response.usage ?? null, maxTokens: maxTokens ?? null }); if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief rejected (${accepted.problems.join("; ")}); ${next}`, "warning"); return failure; }
       pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, briefTokens: accepted.tokens, tokensBefore: preparation.tokensBefore, reason: event.reason, model: modelKeyOf(model) });
       // Pi records the id as given; null makes a compaction that keeps no preceding entries (typed as string, documented as nullable).
       return { compaction: { summary: accepted.brief!, firstKeptEntryId: request.firstKeptEntryId as unknown as string, tokensBefore: preparation.tokensBefore, usage: response.usage } };
     } catch (error) {
       diag({ problem: "brief failed", error: error instanceof Error ? `${error.message}\n${error.stack ?? ""}`.slice(0, 1200) : String(error), aborted: signal.aborted });
-      if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief failed (${error instanceof Error ? error.message : String(error)}); default compaction`, "warning");
-      return;
+      if (!signal.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: brief failed (${error instanceof Error ? error.message : String(error)}); ${next}`, "warning");
+      return failure;
     }
   });
 
@@ -179,6 +182,8 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     p.recordCompaction({ reason });
     if (!event.fromExtension) pi.appendEntry(ENTRY, { kind: "default-summary", reason });
     // The entry holds copies of the text: the renderer gets the entry alone, not the session.
+    // Only after a brief: Pi's default compaction keeps its own tail on screen, above the summary.
+    if (!event.fromExtension) return;
     try {
       const turns = recentTurns(ctx.sessionManager.getBranch(), event.compactionEntry.firstKeptEntryId);
       if (turns.length) pi.appendEntry(EARLIER, { turns });
@@ -213,7 +218,8 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     return chat;
   });
 
-  // A compaction that failed or had nothing to compact is recorded as evidence; nothing retries it.
+  // A compaction that failed, was cancelled for want of a brief, or had nothing to compact is recorded
+  // as evidence. Nothing retries it here: the budget trigger fires again at the next idle point.
   pi.on("session_compact_failed", (event) => {
     try { pi.appendEntry(ENTRY, { kind: "compaction-failed", reason: event.reason, errorMessage: event.errorMessage ?? null, aborted: event.aborted, fromExtension: event.fromExtension }); } catch { /* best effort */ }
   });

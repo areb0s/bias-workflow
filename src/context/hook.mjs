@@ -45,7 +45,15 @@ export function withLivePrefix(payload, live) {
   return out;
 }
 
-// Accept or refuse a generated brief. Refusal means the caller falls back to Pi's default summary.
+// What the compaction handler returns when no brief was produced. The compaction is cancelled: the
+// session stays as it was and the budget trigger tries again at the next idle point. Only an
+// overflowed context goes on to Pi's default summary (undefined), because the brief request is that
+// same conversation plus the instruction and the session cannot continue without a compaction.
+export function briefFailureResult(reason) {
+  return reason === 'overflow' ? undefined : { cancel: true };
+}
+
+// Accept or refuse a generated brief. Refusal is handled by `briefFailureResult`.
 export function acceptBrief(text) {
   const trimmed = (text ?? '').trim();
   if (!trimmed) return { ok: false, problems: ['empty brief'], brief: null, tokens: 0 };

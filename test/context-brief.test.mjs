@@ -233,7 +233,7 @@ test('loadContextConfig: project file wins over user file, invalid JSON reported
   assert.ok(broken.problems[0].includes('bias-workflow.json'));
 });
 
-import { prepareBriefRequest, acceptBrief, livePrefixOf, modelKeyOf, outputLimitFor, recentTurns, replayAssistantTexts, withLivePrefix } from '../src/context/hook.mjs';
+import { prepareBriefRequest, acceptBrief, briefFailureResult, livePrefixOf, modelKeyOf, outputLimitFor, recentTurns, replayAssistantTexts, withLivePrefix } from '../src/context/hook.mjs';
 
 test('live prefix: the brief request is sent with the tool declarations and system prompt of the session\'s last request', () => {
   const tools = [{ name: 'write', cache_control: { type: 'ephemeral' } }], system = [{ type: 'text', text: 'prompt for this run' }];
@@ -393,6 +393,10 @@ test('hook: the previous handoff is classified and no user messages are harveste
   assert.equal(acceptBrief(briefText + '\n' + 'y'.repeat(400000)).ok, true);
   assert.equal(acceptBrief('').ok, false);
   assert.equal(acceptBrief('## Task only').ok, false);
+  // Without a brief the compaction is cancelled and tried again later; only an overflow takes Pi's default.
+  assert.deepEqual(briefFailureResult('manual'), { cancel: true });
+  assert.deepEqual(briefFailureResult('threshold'), { cancel: true });
+  assert.equal(briefFailureResult('overflow'), undefined);
   // Output limit: none of ours when the model's own limit fits the window; otherwise the room left.
   assert.equal(outputLimitFor({ modelMaxTokens: 128000, windowCeiling: 1000000 - 16384, inputTokens: 150000 }), undefined);
   assert.equal(outputLimitFor({ modelMaxTokens: 64000, windowCeiling: 200000 - 16384, inputTokens: 150000 }), 33616);
