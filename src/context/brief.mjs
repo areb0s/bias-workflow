@@ -62,31 +62,21 @@ export function normalizeConfig(raw = {}) {
 // Effective settings for one model. The budget is absolute (task-sized): how much the context may
 // grow beyond the measured baseline (the size right after the last compaction, session start or
 // model switch) before compacting. Growth excludes the fixed prefix (system prompt, tool schemas,
-// provider-side wrapping) by construction, so it needs no estimate of that prefix. The budget is
-// bounded by the window minus Pi's reserve.
-export function resolveForModel(config, modelKey, contextWindow, reserveTokens = 16384) {
+// provider-side wrapping) by construction, so it needs no estimate of that prefix.
+export function resolveForModel(config, modelKey) {
   const o = (modelKey && config.modelOverrides[modelKey]) || {};
-  const budget = o.budgetTokens ?? config.budgetTokens;
-  const ceiling = Number.isFinite(contextWindow) && contextWindow > 0 ? Math.max(1, contextWindow - reserveTokens) : Infinity;
-  return {
-    modelKey: modelKey ?? null,
-    budgetTokens: Math.min(budget, ceiling),
-    budgetLimitedByWindow: budget > ceiling,
-    windowCeiling: ceiling,
-  };
+  return { modelKey: modelKey ?? null, budgetTokens: o.budgetTokens ?? config.budgetTokens };
 }
 
 // Growth trigger. `tokens` is the provider-measured context size now; `baseline` the measured size
 // right after the previous compaction (or session start / model switch). Both include the same fixed
-// prefix, so the difference is new content only. The window ceiling is the last resort when the
-// baseline is unknown or the budget cannot fit.
-export function shouldTrigger({ tokens, baseline = null, budgetTokens, windowCeiling = Infinity }) {
+// prefix, so the difference is new content only. Without a baseline nothing triggers.
+export function shouldTrigger({ tokens, baseline = null, budgetTokens }) {
   if (!Number.isFinite(tokens)) return { trigger: false, reason: 'unknown-size' };
   if (baseline !== null) {
     const growth = tokens - baseline;
     if (growth > budgetTokens) return { trigger: true, reason: 'over-budget', growth };
   }
-  if (tokens > windowCeiling) return { trigger: true, reason: 'window-ceiling' };
   return { trigger: false, reason: 'under-budget', growth: baseline === null ? null : tokens - baseline };
 }
 

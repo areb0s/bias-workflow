@@ -45,15 +45,7 @@ export function withLivePrefix(payload, live) {
   return out;
 }
 
-// What the compaction handler returns when no brief was produced. The compaction is cancelled: the
-// session stays as it was and the budget trigger tries again at the next idle point. Only an
-// overflowed context goes on to Pi's default summary (undefined), because the brief request is that
-// same conversation plus the instruction and the session cannot continue without a compaction.
-export function briefFailureResult(reason) {
-  return reason === 'overflow' ? undefined : { cancel: true };
-}
-
-// Accept or refuse a generated brief. Refusal is handled by `briefFailureResult`.
+// Accept or refuse a generated brief. A refused brief cancels the compaction (see the extension).
 export function acceptBrief(text) {
   const trimmed = (text ?? '').trim();
   if (!trimmed) return { ok: false, problems: ['empty brief'], brief: null, tokens: 0 };
@@ -64,10 +56,9 @@ export function acceptBrief(text) {
 // Output limit for the brief request. We set no cap of our own: undefined lets the provider use the
 // model's own output limit. A number is returned only when the context window has less room than
 // that, because providers refuse a request whose input plus output limit exceeds the window.
-// `windowCeiling` is the window minus Pi's reserve, which also absorbs the input estimate's error.
-export function outputLimitFor({ modelMaxTokens, windowCeiling, inputTokens }) {
-  if (!(modelMaxTokens > 0) || !Number.isFinite(windowCeiling) || !Number.isFinite(inputTokens)) return undefined;
-  const room = Math.max(1, Math.floor(windowCeiling - inputTokens));
+export function outputLimitFor({ modelMaxTokens, contextWindow, inputTokens }) {
+  if (!(modelMaxTokens > 0) || !Number.isFinite(contextWindow) || !Number.isFinite(inputTokens)) return undefined;
+  const room = Math.max(1, Math.floor(contextWindow - inputTokens));
   return modelMaxTokens <= room ? undefined : room;
 }
 

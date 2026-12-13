@@ -37,10 +37,10 @@ export function loadContextConfig({ projectDir, homeDir, readFile = (f) => readF
 // and records the outcome so the next baseline is measured fresh.
 /**
  * @param {ReturnType<typeof normalizeConfig>['config']} config
- * @param {{ modelKey?: string | null, contextWindow?: number, reserveTokens?: number }} [options]
+ * @param {{ modelKey?: string | null }} [options]
  */
-export function createContextPolicy(config, { modelKey = null, contextWindow = Infinity, reserveTokens = 16384 } = {}) {
-  let resolved = resolveForModel(config, modelKey, contextWindow, reserveTokens);
+export function createContextPolicy(config, { modelKey = null } = {}) {
+  let resolved = resolveForModel(config, modelKey);
   // `baseline` is the provider-measured context size the budget is counted from: prefix + brief +
   // the recent messages Pi kept, i.e. the state right after the last compaction. It is unknown
   // (null) right after a compaction and provisional (stale) at session start and after a model
@@ -81,11 +81,11 @@ export function createContextPolicy(config, { modelKey = null, contextWindow = I
   return {
     get resolved() { return resolved; },
     get state() { return { ...state }; },
-    /** @param {string | null} nextModelKey @param {number} [nextWindow] */
-    setModel(nextModelKey, nextWindow = contextWindow) {
+    /** @param {string | null} nextModelKey */
+    setModel(nextModelKey) {
       if (nextModelKey !== state.baselineModelKey) { invalidate(); state.baselineModelKey = nextModelKey; }
-      modelKey = nextModelKey; contextWindow = nextWindow;
-      resolved = resolveForModel(config, modelKey, contextWindow, reserveTokens);
+      modelKey = nextModelKey;
+      resolved = resolveForModel(config, modelKey);
       return resolved;
     },
 
@@ -114,7 +114,7 @@ export function createContextPolicy(config, { modelKey = null, contextWindow = I
     // when `trigger` is true.
     onTokens({ tokens }) {
       if (calibrate(tokens)) return { trigger: false, reason: 'baseline-calibrated', baseline: state.baseline };
-      return shouldTrigger({ tokens, baseline: state.baseline, budgetTokens: resolved.budgetTokens, windowCeiling: resolved.windowCeiling });
+      return shouldTrigger({ tokens, baseline: state.baseline, budgetTokens: resolved.budgetTokens });
     },
 
     // Record a completed compaction. The size it left behind is unknown until the next response

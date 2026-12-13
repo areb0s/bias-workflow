@@ -9,8 +9,9 @@
  *    separate call reading a serialized transcript. The new context is the brief alone: the
  *    messages Pi would have kept verbatim are part of the writer's conversation instead. A finished run
  *    does not compact: the main session judges its result with the conversation that produced the
- *    spec still in context. When no brief is produced the compaction is cancelled and the budget
- *    trigger tries again at the next idle point; Pi's default compaction runs only for an overflowed context.
+ *    spec still in context. When no brief is produced the compaction is cancelled and stays failed,
+ *    whatever triggered it: Pi's default summary is never used. The budget trigger tries again at
+ *    the next idle point.
  *    Pi redraws the chat from the model's context after a compaction, so a brief-only compaction
  *    leaves the screen empty; a display-only custom entry (never sent to the model, never read by
  *    a later brief) redraws the last turns there with Pi's own chat components, closed by a
@@ -37,7 +38,7 @@ import { AssistantMessageComponent, convertToLlm, getMarkdownTheme, UserMessageC
 import { type Component, Container, Spacer } from "@earendil-works/pi-tui";
 // Engine modules are plain ESM .mjs (tested without Pi); the extension is glue only.
 import { loadContextConfig, createContextPolicy } from "../src/context/policy.mjs";
-import { prepareBriefRequest, acceptBrief, briefFailureResult, livePrefixOf, modelKeyOf, outputLimitFor, promptTokensOf, recentTurns, replayAssistantTexts, userMessageText, withLivePrefix } from "../src/context/hook.mjs";
+import { prepareBriefRequest, acceptBrief, livePrefixOf, modelKeyOf, outputLimitFor, promptTokensOf, recentTurns, replayAssistantTexts, userMessageText, withLivePrefix } from "../src/context/hook.mjs";
 import { estimateTokensFromText } from "../src/context/brief.mjs";
 import { validateConfig } from "../src/contracts.mjs";
 
@@ -87,11 +88,9 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
   function ensurePolicy(ctx: ExtensionContext): Policy {
     const loaded = loadContextConfig({ projectDir: ctx.cwd, homeDir: os.homedir() });
     configProblems = loaded.problems;
-    const settings = pi.getSettings() as { compaction?: { reserveTokens?: number } };
-    const reserve = settings.compaction?.reserveTokens ?? 16384;
-    const model = ctx.model;
-    if (!policy) policy = createContextPolicy(loaded.config, { modelKey: modelKeyOf(model), contextWindow: model?.contextWindow ?? Infinity, reserveTokens: reserve });
-    else policy.setModel(modelKeyOf(model), model?.contextWindow ?? Infinity);
+    const modelKey = modelKeyOf(ctx.model);
+    if (!policy) policy = createContextPolicy(loaded.config, { modelKey });
+    else policy.setModel(modelKey);
     return policy;
   }
 
@@ -141,17 +140,16 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     try { pi.appendEntry(ENTRY, { kind: "baseline", tokens: baseline, promptTokens, userMessageTokens, carriedGrowth: carried, source: "first-response", model: modelKeyOf(ctx.model) }); } catch { /* best effort */ }
   });
 
-  // Brief-style compaction. Without a brief the compaction is cancelled (see briefFailureResult).
+  // Brief-style compaction. Without a brief the compaction is cancelled for every reason, an
+  // overflowed context included: the session stays as it was and Pi's default summary never runs.
   pi.on("session_before_compact", async (event, ctx) => {
-    const p = ensurePolicy(ctx);
-    const resolved = p.resolved;
     // The author of the brief is the model that did the work: the session model, continuing its own
     // conversation. A separate writer model is not an option.
     const model = ctx.model;
     // Diagnostics go into the session as custom entries (headless runs have no UI).
     const diag = (data: Record<string, unknown>) => { try { pi.appendEntry(ENTRY, { kind: "brief-diagnostic", ...data }); } catch { /* best effort */ } };
-    const failure = briefFailureResult(event.reason);
-    const next = failure ? "compaction cancelled, retried at the next turn end" : "default compaction";
+    const failure = { cancel: true };
+    const next = "compaction cancelled";
     if (!model) { diag({ problem: "no model for the brief" }); if (ctx.hasUI) ctx.ui.notify(`bias-workflow: no model for the brief; ${next}`, "warning"); return failure; }
     const { preparation, signal } = event;
     try {
@@ -161,7 +159,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
       const messages = [...convertToLlm(request.messages), { role: "user" as const, content: [{ type: "text" as const, text: request.instruction }], timestamp: Date.now() }];
       diag({ stage: "request", handoff: request.handoff.kind, messages: messages.length, livePrefix: livePrefix !== null, instructionChars: request.instruction.length, model: modelKeyOf(model) });
       // No output cap of ours: the model's own limit applies, lowered only when the window has less room.
-      const maxTokens = outputLimitFor({ modelMaxTokens: model.maxTokens, windowCeiling: resolved.windowCeiling, inputTokens: preparation.tokensBefore + estimateTokensFromText(request.instruction) });
+      const maxTokens = outputLimitFor({ modelMaxTokens: model.maxTokens, contextWindow: model.contextWindow, inputTokens: preparation.tokensBefore + estimateTokensFromText(request.instruction) });
       const response = await ctx.modelRegistry.complete(model, { messages }, { ...(maxTokens === undefined ? {} : { maxTokens }), signal, sessionId: ctx.sessionManager.getSessionId(), onPayload: (payload: unknown) => withLivePrefix(payload, livePrefix) });
       const text = response.content.filter((c): c is { type: "text"; text: string } => c.type === "text").map((c) => c.text).join("\n");
       const accepted = acceptBrief(text);
@@ -314,7 +312,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
         const runs = [...launches.values()].map((l) => ({ id: l.id, status: l.status, exitCode: l.exitCode, output: l.output, configFile: l.configFile, startedAt: l.startedAt }));
         const usage = ctx.getContextUsage()?.tokens ?? null;
         const base = p.state.baseline;
-        const text = [`context: budget ${p.resolved.budgetTokens} tokens of growth since the baseline (window-limited: ${p.resolved.budgetLimitedByWindow}); now ${usage ?? "unknown"}; baseline ${base ?? "none"}${p.state.baselineProvisional ? " (provisional)" : ` (${p.state.baselineSource})`}${p.state.carriedGrowth ? `, carried growth ${p.state.carriedGrowth}` : ""}${usage !== null && base !== null ? `, growth ${usage - base}` : ""}; compactions ${p.state.compactions}, last ${p.state.lastReason ?? "none"}`, ...runs.map((r) => `run ${r.id}: ${r.status}${r.exitCode === null ? "" : ` (exit ${r.exitCode})`} → ${r.output}`), ...(configProblems.length ? [`config problems: ${configProblems.join("; ")}`] : [])].join("\n");
+        const text = [`context: budget ${p.resolved.budgetTokens} tokens of growth since the baseline; now ${usage ?? "unknown"}; baseline ${base ?? "none"}${p.state.baselineProvisional ? " (provisional)" : ` (${p.state.baselineSource})`}${p.state.carriedGrowth ? `, carried growth ${p.state.carriedGrowth}` : ""}${usage !== null && base !== null ? `, growth ${usage - base}` : ""}; compactions ${p.state.compactions}, last ${p.state.lastReason ?? "none"}`, ...runs.map((r) => `run ${r.id}: ${r.status}${r.exitCode === null ? "" : ` (exit ${r.exitCode})`} → ${r.output}`), ...(configProblems.length ? [`config problems: ${configProblems.join("; ")}`] : [])].join("\n");
         return { content: [{ type: "text", text }], details: { runs, context: p.resolved, state: p.state } };
       }
       if (!params.configFile) return { content: [{ type: "text", text: `bias_workflow ${params.action}: configFile is required` }], details: {}, isError: true };
@@ -343,7 +341,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
       }
       if (sub === "status") {
         const p = ensurePolicy(ctx);
-        const lines = [`context: budget ${p.resolved.budgetTokens} (window-limited: ${p.resolved.budgetLimitedByWindow}), compactions ${p.state.compactions}, last ${p.state.lastReason ?? "none"}`];
+        const lines = [`context: budget ${p.resolved.budgetTokens}, compactions ${p.state.compactions}, last ${p.state.lastReason ?? "none"}`];
         for (const l of launches.values()) lines.push(`run ${l.id}: ${l.status}${l.exitCode === null ? "" : ` (exit ${l.exitCode})`} → ${l.output}`);
         if (configProblems.length) lines.push(`config problems: ${configProblems.join("; ")}`);
         ctx.ui.notify(lines.join("\n"), "info");

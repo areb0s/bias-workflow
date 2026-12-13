@@ -28,30 +28,24 @@ test('normalizeConfig: defaults, overrides and validation; the budget is the onl
   const harvested = normalizeConfig({ candidateMaxTokens: 6000 });
   assert.deepEqual(harvested.problems, []);
   assert.equal('candidateMaxTokens' in harvested.config, false);
-  assert.equal('candidateMaxTokens' in resolveForModel(harvested.config, 'a/b', 1000000), false);
+  assert.equal('candidateMaxTokens' in resolveForModel(harvested.config, 'a/b'), false);
   const bad = normalizeConfig({ budgetTokens: -1, modelOverrides: [] });
   assert.ok(bad.problems.some((p) => p.includes('budgetTokens')));
   assert.ok(!bad.problems.some((p) => p.includes('keepRecentTokens')));
   assert.ok(bad.problems.some((p) => p.includes('modelOverrides must be an object')));
 });
 
-test('resolveForModel: absolute budget bounded by the window, per-model override wins', () => {
+test('resolveForModel: absolute budget, per-model override wins, no window bound', () => {
   const { config } = normalizeConfig({ modelOverrides: { 'claude-bridge/claude-fable-5-1': { budgetTokens: 60000 } } });
-  const big = resolveForModel(config, 'claude-bridge/claude-fable-5-1', 1000000);
-  assert.equal(big.budgetTokens, 60000);
-  assert.equal(big.budgetLimitedByWindow, false);
-  const dflt = resolveForModel(config, 'openai-codex/gpt-6.1-sol', 272000);
-  assert.equal(dflt.budgetTokens, 24000);
-  const small = resolveForModel(config, 'x/tiny', 32000, 16384);
-  assert.equal(small.budgetTokens, 32000 - 16384);
-  assert.equal(small.budgetLimitedByWindow, true);
+  assert.deepEqual(resolveForModel(config, 'claude-bridge/claude-fable-5-1'), { modelKey: 'claude-bridge/claude-fable-5-1', budgetTokens: 60000 });
+  assert.deepEqual(resolveForModel(config, 'openai-codex/gpt-6.1-sol'), { modelKey: 'openai-codex/gpt-6.1-sol', budgetTokens: 24000 });
 });
 
-test('shouldTrigger: growth over the baseline, window ceiling as the last resort', () => {
-  const base = { budgetTokens: 48000, windowCeiling: 180000 };
-  // No baseline yet: only the ceiling can trigger.
+test('shouldTrigger: growth over the baseline is the only trigger', () => {
+  const base = { budgetTokens: 48000 };
+  // No baseline yet: nothing triggers, whatever the size.
   assert.equal(shouldTrigger({ ...base, tokens: 100000 }).trigger, false);
-  assert.equal(shouldTrigger({ ...base, tokens: 180001 }).reason, 'window-ceiling');
+  assert.equal(shouldTrigger({ ...base, tokens: 10000000 }).trigger, false);
   assert.equal(shouldTrigger({ ...base, tokens: 90000, baseline: 45000 }).reason, 'under-budget');
   const over = shouldTrigger({ ...base, tokens: 93001, baseline: 45000 });
   assert.equal(over.trigger, true);
@@ -139,7 +133,7 @@ test('validateBrief: sections present and in order; length is not judged', () =>
 test('createContextPolicy: the budget is growth since a measured baseline, so the fixed prefix never counts', () => {
   const { config } = normalizeConfig({ budgetTokens: 48000 });
   // The live session that looped: ~30-50K of fixed prefix behind claude-bridge, 69-75K total right after each compaction.
-  const p = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 1000000 });
+  const p = createContextPolicy(config, { modelKey: 'x/y' });
   // Session start: the first measurement is the baseline (prefix + first turn), no trigger.
   assert.equal(p.onTokens({ tokens: 60000 }).reason, 'baseline-calibrated');
   assert.equal(p.onTokens({ tokens: 100000 }).reason, 'under-budget');
@@ -156,20 +150,20 @@ test('createContextPolicy: the budget is growth since a measured baseline, so th
   p.recordCompaction({});
   assert.equal(p.onTokens({ tokens: 75000 }).reason, 'baseline-calibrated');
   // A model switch changes the prefix: the baseline is re-measured, not reused (no growth to carry here).
-  p.setModel('x/other', 1000000);
+  p.setModel('x/other');
   assert.equal(p.state.baselineProvisional, true);
   assert.equal(p.state.carriedGrowth, 0);
   assert.equal(p.onTokens({ tokens: 40000 }).reason, 'baseline-calibrated');
   assert.equal(p.onTokens({ tokens: 88000 }).reason, 'under-budget');
   assert.equal(p.onTokens({ tokens: 88001 }).trigger, true);
   // Same model again: baseline kept.
-  p.setModel('x/other', 1000000);
+  p.setModel('x/other');
   assert.equal(p.state.baselineProvisional, false);
 });
 
 test('createContextPolicy: first-response measurement excludes the user message and the first turn; growth is carried across a model switch and a restart', () => {
   const { config } = normalizeConfig({ budgetTokens: 48000 });
-  const p = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 1000000 });
+  const p = createContextPolicy(config, { modelKey: 'x/y' });
   p.recordCompaction({ reason: 'manual' });
   assert.equal(p.state.lastReason, 'manual');
   // Provider counted 69,000 for the first request: prefix + brief + kept + a 1,000-token user message.
@@ -182,13 +176,13 @@ test('createContextPolicy: first-response measurement excludes the user message 
   assert.equal(p.onTokens({ tokens: 68000 + 48001 }).trigger, true);
   // Model switch at 100K (32K of growth): the new provider counts 140K for its first request.
   p.onTokens({ tokens: 100000 });
-  p.setModel('x/other', 1000000);
+  p.setModel('x/other');
   assert.equal(p.state.carriedGrowth, 32000);
   assert.equal(p.onFirstResponse({ promptTokens: 140000, userMessageTokens: 500 }), 140000 - 500 - 32000);
   assert.equal(p.onTokens({ tokens: 140000 + 15000 }).reason, 'under-budget'); // 32K carried + 15.5K new
   assert.equal(p.onTokens({ tokens: 140000 + 16001 }).trigger, true);
   // Restart: restored baseline plus the last measured size carry the growth into the re-measurement.
-  const r = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 1000000 });
+  const r = createContextPolicy(config, { modelKey: 'x/y' });
   r.restore({ baseline: 68000, lastTokens: 90000 });
   assert.equal(r.state.baselineProvisional, true);
   assert.equal(r.state.carriedGrowth, 22000);
@@ -199,15 +193,11 @@ test('createContextPolicy: first-response measurement excludes the user message 
   assert.equal(r2.state.carriedGrowth, 0);
   assert.equal(r2.onTokens({ tokens: 70000 }).reason, 'baseline-calibrated');
   assert.equal(r2.state.baselineSource, 'turn-end');
-  // Window ceiling is the last resort (small window, big baseline).
-  const small = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 100000, reserveTokens: 16384 });
-  assert.equal(small.onTokens({ tokens: 50000 }).reason, 'baseline-calibrated');
-  assert.equal(small.onTokens({ tokens: 84000 }).reason, 'window-ceiling');
 });
 
 test('createContextPolicy: the budget is the only trigger; nothing else exposes a compaction decision', () => {
   const { config } = normalizeConfig({ budgetTokens: 48000 });
-  const p = createContextPolicy(config, { modelKey: 'x/y', contextWindow: 200000 });
+  const p = createContextPolicy(config, { modelKey: 'x/y' });
   assert.equal(p.resolved.budgetTokens, 48000);
   assert.equal('onWorkflowRunCompleted' in p, false);
   assert.equal('pendingEvent' in p.state, false);
@@ -221,9 +211,9 @@ test('createContextPolicy: the budget is the only trigger; nothing else exposes 
   assert.equal(p.onTokens({ tokens: 53000 }).reason, 'under-budget');
   assert.equal(p.onTokens({ tokens: 98001 }).trigger, true);
   assert.equal(p.state.lastReason, 'over-budget');
-  // window change re-resolves the budget
-  p.setModel('x/tiny', 32000);
-  assert.equal(p.resolved.budgetTokens, 32000 - 16384);
+  // A model switch keeps the budget: the model's window does not bound it.
+  p.setModel('x/tiny');
+  assert.equal(p.resolved.budgetTokens, 48000);
 });
 
 test('loadContextConfig: project file wins over user file, invalid JSON reported, defaults otherwise', () => {
@@ -248,7 +238,7 @@ test('loadContextConfig: project file wins over user file, invalid JSON reported
   assert.ok(broken.problems[0].includes('bias-workflow.json'));
 });
 
-import { prepareBriefRequest, acceptBrief, briefFailureResult, livePrefixOf, modelKeyOf, outputLimitFor, recentTurns, replayAssistantTexts, withLivePrefix } from '../src/context/hook.mjs';
+import { prepareBriefRequest, acceptBrief, livePrefixOf, modelKeyOf, outputLimitFor, recentTurns, replayAssistantTexts, withLivePrefix } from '../src/context/hook.mjs';
 
 test('live prefix: the brief request is sent with the tool declarations and system prompt of the session\'s last request', () => {
   const tools = [{ name: 'write', cache_control: { type: 'ephemeral' } }], system = [{ type: 'text', text: 'prompt for this run' }];
@@ -408,17 +398,16 @@ test('hook: the previous handoff is classified and no user messages are harveste
   assert.equal(acceptBrief(briefText + '\n' + 'y'.repeat(400000)).ok, true);
   assert.equal(acceptBrief('').ok, false);
   assert.equal(acceptBrief('## Task only').ok, false);
-  // Without a brief the compaction is cancelled and tried again later; only an overflow takes Pi's default.
-  assert.deepEqual(briefFailureResult('manual'), { cancel: true });
-  assert.deepEqual(briefFailureResult('threshold'), { cancel: true });
-  assert.equal(briefFailureResult('overflow'), undefined);
-  // Output limit: none of ours when the model's own limit fits the window; otherwise the room left.
-  assert.equal(outputLimitFor({ modelMaxTokens: 128000, windowCeiling: 1000000 - 16384, inputTokens: 150000 }), undefined);
-  assert.equal(outputLimitFor({ modelMaxTokens: 64000, windowCeiling: 200000 - 16384, inputTokens: 150000 }), 33616);
-  assert.equal(outputLimitFor({ modelMaxTokens: 64000, windowCeiling: 200000 - 16384, inputTokens: 190000 }), 1);
-  assert.equal(outputLimitFor({ modelMaxTokens: 64000, windowCeiling: Infinity, inputTokens: 150000 }), undefined);
-  assert.equal(outputLimitFor({ modelMaxTokens: undefined, windowCeiling: 183616, inputTokens: 150000 }), undefined);
-  assert.equal(outputLimitFor({ modelMaxTokens: 64000, windowCeiling: 183616, inputTokens: undefined }), undefined);
+  // Output limit: none of ours when the model's own limit fits the window; otherwise the room left in the real window.
+  assert.equal(outputLimitFor({ modelMaxTokens: 128000, contextWindow: 1000000, inputTokens: 150000 }), undefined);
+  assert.equal(outputLimitFor({ modelMaxTokens: 64000, contextWindow: 200000, inputTokens: 150000 }), 50000);
+  // The session that kept failing: past Pi's threshold (window minus 16384) there is still room for a brief.
+  assert.equal(outputLimitFor({ modelMaxTokens: 16384, contextWindow: 196608, inputTokens: 183643 }), 12965);
+  assert.equal(outputLimitFor({ modelMaxTokens: 16384, contextWindow: 196608, inputTokens: 180000 }), undefined);
+  assert.equal(outputLimitFor({ modelMaxTokens: 64000, contextWindow: 200000, inputTokens: 200500 }), 1);
+  assert.equal(outputLimitFor({ modelMaxTokens: 64000, contextWindow: Infinity, inputTokens: 150000 }), undefined);
+  assert.equal(outputLimitFor({ modelMaxTokens: undefined, contextWindow: 200000, inputTokens: 150000 }), undefined);
+  assert.equal(outputLimitFor({ modelMaxTokens: 64000, contextWindow: 200000, inputTokens: undefined }), undefined);
   assert.equal(modelKeyOf({ provider: 'claude-bridge', id: 'claude-fable-5-1' }), 'claude-bridge/claude-fable-5-1');
   assert.equal(modelKeyOf(undefined), null);
   // A separate writer model is gone: the brief's author is the session model. The old key is ignored.
