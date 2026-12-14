@@ -22,6 +22,14 @@ export function prepareBriefRequest({ preparation, conversation }) {
   return { messages: [...conversation], instruction: briefInstructions({ handoff }), handoff, firstKeptEntryId: null };
 }
 
+// The summary of the branch's newest compaction: what Pi passes as `preparation.previousSummary` on
+// its own compaction path, for a compaction made at a turn boundary, where Pi prepares nothing.
+export function lastCompactionSummary(branchEntries) {
+  const entries = branchEntries ?? [];
+  for (let i = entries.length - 1; i >= 0; i--) if (entries[i].type === 'compaction') return entries[i].summary;
+  return undefined;
+}
+
 // The fixed prefix of a provider request as it was sent: the tool declarations and the system prompt.
 // Pi shapes both per request, after the session projection: a `before_agent_start` handler can replace
 // the prompt for one run (and the replacement is gone once the run has settled, which is when the

@@ -238,7 +238,7 @@ test('loadContextConfig: project file wins over user file, invalid JSON reported
   assert.ok(broken.problems[0].includes('bias-workflow.json'));
 });
 
-import { prepareBriefRequest, acceptBrief, livePrefixOf, modelKeyOf, outputLimitFor, recentTurns, replayAssistantTexts, withLivePrefix } from '../src/context/hook.mjs';
+import { prepareBriefRequest, acceptBrief, lastCompactionSummary, livePrefixOf, modelKeyOf, outputLimitFor, recentTurns, replayAssistantTexts, withLivePrefix } from '../src/context/hook.mjs';
 
 test('live prefix: the brief request is sent with the tool declarations and system prompt of the session\'s last request', () => {
   const tools = [{ name: 'write', cache_control: { type: 'ephemeral' } }], system = [{ type: 'text', text: 'prompt for this run' }];
@@ -378,6 +378,19 @@ test('hook: the request is the session\'s own conversation, unchanged and in ord
   assert.doesNotMatch(request.instruction, /<conversation>|먼저 한 일|<previous-/);
   assert.equal(request.instruction.includes(goodBrief), false);
   assert.equal(request.handoff.kind, 'brief');
+});
+test('hook: a turn-boundary compaction takes the previous handoff from the newest compaction on the branch', () => {
+  const message = { type: 'message', id: 'm', message: { role: 'user', content: 'x' } };
+  assert.equal(lastCompactionSummary([message]), undefined);
+  assert.equal(lastCompactionSummary(undefined), undefined);
+  const branch = [{ type: 'compaction', id: 'c1', summary: 'older' }, message, { type: 'compaction', id: 'c2', summary: goodBrief }, message, { type: 'custom', id: 'x', customType: 'bias-workflow-earlier', data: { summary: 'not a compaction' } }];
+  assert.equal(lastCompactionSummary(branch), goodBrief);
+  // The same request as on Pi's own path, built from that summary alone.
+  assert.equal(prepareBriefRequest({ preparation: { previousSummary: lastCompactionSummary(branch) }, conversation: [] }).handoff.kind, 'brief');
+  assert.equal(prepareBriefRequest({ preparation: { previousSummary: lastCompactionSummary([message]) }, conversation: [] }).handoff.kind, 'none');
+  // With no kept entry the replay is cut at the end of the branch: the turn in progress is part of it.
+  const turn = [{ type: 'message', id: 'u', message: { role: 'user', content: 'request' } }, { type: 'message', id: 'a', message: { role: 'assistant', content: [{ type: 'text', text: 'progress' }, { type: 'toolCall', id: 't', name: 'ls', arguments: {} }] } }, { type: 'message', id: 'r', message: { role: 'toolResult', content: [{ type: 'text', text: 'out' }] } }];
+  assert.deepEqual(recentTurns(turn, null), [{ user: 'request', assistants: ['progress'] }]);
 });
 test('hook: the previous handoff is classified and no user messages are harvested; acceptance validates structure', () => {
   const { config } = normalizeConfig({});
