@@ -90,6 +90,14 @@ test('evidence references accept file or file:line; observations are typed and b
   assert.equal(reviewVerdict({...reply(),observations:[{file:'unique.mjs',line:3,severity:'likely',note:'x'}]},spec,snapshot),'pass');
   for(const observations of [[{file:'unique.mjs',severity:'maybe',note:'x'}],[{file:'unique.mjs',severity:'likely'}],[{file:'unique.mjs',line:0,severity:'likely',note:'x'}],[{file:'unique.mjs',severity:'likely',note:'x',extra:1}],'nope']) assert.throws(()=>reviewVerdict({...reply(),observations},spec,snapshot));
 });
+test('the agreement section is optional, checked against the spec, and outside the spec digest',()=>{
+  const agreement={title:'t',outcomes:[{gain:'g',check:'c',covers:['unique-order','input-preserved']}],approach:{chosen:{text:'x',reason:'y'},rejected:[]},effort:{level:'small',text:'e'},risk:{level:'low',text:'r'},completeness:{score:1}};
+  const config=clone(); assert.equal(config.agreement,undefined); assert.doesNotThrow(()=>validateConfig(config));
+  config.agreement=agreement; assert.doesNotThrow(()=>validateConfig(config)); assert.equal(digest(config.spec),digest(clone().spec));
+  for(const mutate of [c=>c.agreement.outcomes[0].covers.pop(),c=>c.agreement.unknown=1,c=>c.agreement=[],c=>c.agreement=null]) {
+    const bad=structuredClone(config); mutate(bad); assert.throws(()=>validateConfig(bad),error=>error.code==='invalid_agreement',`accepted: ${mutate}`);
+  }
+});
 test('check coverage may name detail requirements, never derived constraints or unknown ids',()=>{
   const config=clone(); config.spec.details=[{id:'extra-detail',text:'A detail the trusted check also exercises'}]; config.checks[0].covers.push('extra-detail');
   assert.doesNotThrow(()=>validateConfig(config));

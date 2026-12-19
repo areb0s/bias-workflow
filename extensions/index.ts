@@ -20,14 +20,17 @@
  *    a later brief) redraws the last turns there with Pi's own chat components, closed by a
  *    `compact` rule.
  * 2. Workflow launch: `/bias-workflow run <config.json> [--output <dir>]` (user) or the `bias_workflow`
- *    tool (model) validates the config and shows the agreement (intent, constraints, requirements,
- *    checks, objectives, budget, verification, models); approval happens in the chat, not in a
- *    dialog. The tool's first `run` call only returns the agreement and an approval token bound to the
- *    config bytes and output directory (src/approval.mjs); the model presents it in the chat and asks
- *    the user. A second `run` call with the token launches only when a user message followed the
- *    agreement, the config is unchanged and the token is unused; the launch result quotes that reply.
- *    The user command launches with `--yes` and otherwise posts the agreement into the chat. The
- *    engine runs detached; completion posts the bounded summary (with `mainToVerify`) into the session.
+ *    tool (model) validates the config and shows the agreement: a short page in a fixed format,
+ *    rendered from the config's `agreement` section (src/agreement.mjs). The full spec stays in the
+ *    config file; a config without the section gets the whole spec listed instead. Approval happens
+ *    in the chat, not in a dialog. The tool's first `run` call only returns the page and an approval
+ *    token bound to the config bytes and output directory (src/approval.mjs); the model presents the
+ *    page in the chat as returned. While an item of the page is undecided no token is issued. A second
+ *    `run` call with the token launches only when a user message followed the agreement, the config
+ *    is unchanged and the token is unused; the launch result quotes that reply. The user command
+ *    launches with `--yes` (refused while an item is undecided) and otherwise posts the page into the
+ *    chat. The engine runs detached; completion posts the bounded summary (with `mainToVerify`) into
+ *    the session.
  *
  * Package on/off is the only switch: there is no `enabled` flag. Config: <project>/.pi/bias-workflow.json
  * then ~/.pi/agent/bias-workflow.json, key `context` (see src/context/policy.mjs).
@@ -47,6 +50,7 @@ import { loadContextConfig, createContextPolicy } from "../src/context/policy.mj
 import { prepareBriefRequest, acceptBrief, lastCompactionSummary, livePrefixOf, modelKeyOf, outputLimitFor, promptTokensOf, recentTurns, replayAssistantTexts, userMessageText, withLivePrefix } from "../src/context/hook.mjs";
 import { estimateTokensFromText } from "../src/context/brief.mjs";
 import { validateConfig } from "../src/contracts.mjs";
+import { renderAgreement } from "../src/agreement.mjs";
 import { approvalToken, checkApproval, LAUNCHED, SHOWN } from "../src/approval.mjs";
 import { progressLines, readRunProgress } from "../src/progress-view.mjs";
 import { answerFor, askClosed, pendingAsks, writeAnswer } from "../src/asks.mjs";
@@ -60,7 +64,7 @@ const PROGRESS = "bias-workflow";
 const PROGRESS_POLL_MS = 2000;
 
 type Policy = ReturnType<typeof createContextPolicy>;
-// Shape of a validated workflow config as far as the agreement summary needs it (contracts.mjs is JS).
+// Shape of a validated workflow config as far as the agreement needs it (contracts.mjs is JS).
 type WorkflowConfig = {
   spec: {
     core: {
@@ -75,6 +79,7 @@ type WorkflowConfig = {
   evaluator: { command: string[] };
   budget: { rounds: number; concurrency: number; jobTimeoutMs: number; jobIdleTimeoutMs?: number; measurementRepeats: number };
   verification?: Record<string, unknown>;
+  agreement?: unknown; // validated and rendered by src/agreement.mjs
 };
 type Launch = { id: string; configFile: string; output: string; pid: number | null; startedAt: string; status: "running" | "completed" | "failed"; exitCode: number | null; restored?: boolean };
 // A permission ask relayed from a candidate's Pi (src/asks.mjs, written by src/pi-driver.mjs).
@@ -405,16 +410,25 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     if (overBudget(ctx) !== null) ctx.compact();
   });
 
-  function agreementText(configFile: string, config: WorkflowConfig, output: string): string {
+  // The page the user approves. `ready` is false while an item on it is undecided (`open` holds the
+  // item numbers): nothing may be launched then. `written` is false for a config without an
+  // `agreement` section, which gets the whole spec listed instead of the page.
+  type Page = { text: string; ready: boolean; open: number[]; written: boolean };
+  function agreementPage(configFile: string, config: WorkflowConfig, output: string, cwd: string): Page {
+    if (config.agreement !== undefined) {
+      const page = renderAgreement({ configFile, config, cwd }) as { text: string; ready: boolean; open: number[] };
+      return { ...page, written: true };
+    }
     const spec = config.spec;
     const models = [...config.candidates.map((c) => `${c.id}: ${c.driver.command.join(" ")}`), `evaluator: ${config.evaluator.command.join(" ")}`];
     const v = config.verification ?? {};
-    // The user approves the specification itself, so every requirement, constraint and detail is
-    // shown in full: an id list would make them approve text they have not read.
+    // Without the page the user approves the specification itself, so every requirement, constraint
+    // and detail is shown in full: an id list would make them approve text they have not read.
     const list = (items: readonly { id: string; text: string }[]) => (items.length ? items.map((r) => `  - ${r.id}: ${r.text}`) : ["  (none)"]);
     const lines = (items: readonly string[]) => (items.length ? items.map((c) => `  - ${c}`) : ["  (none)"]);
     const decisions = spec.core.decisions ?? [], facts = spec.core.facts ?? [], assumptions = spec.core.assumptions ?? [];
-    return [
+    const text = [
+      "이 설정에는 합의서(`agreement`)가 없어 명세 전체를 그대로 보여준다.", "",
       `Config: ${configFile}`, `Output: ${output}`, "",
       `Intent: ${spec.core.intent}`,
       `Constraints (${spec.core.constraints.length}):`, ...lines(spec.core.constraints),
@@ -430,9 +444,11 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
       `Roles: ${models.join("; ")}`, "",
       "Completion: the run ends with artifactVerdict pass/fail/unknown; nothing is applied to the source. The main session verifies summary.mainToVerify itself.",
     ].join("\n");
+    return { text, ready: true, open: [], written: false };
   }
+  const undecided = (open: readonly number[]) => `agreement item${open.length === 1 ? "" : "s"} ${open.join(", ")} ${open.length === 1 ? "is" : "are"} undecided`;
 
-  type Prepared = { configFile: string; bytes: Buffer; output: string; agreement: string };
+  type Prepared = { configFile: string; bytes: Buffer; output: string; agreement: string; ready: boolean; open: number[]; written: boolean };
   // Reads and validates the config; returns an error message instead when it cannot be launched.
   function prepare(configArg: string, outputArg: string | undefined, ctx: ExtensionContext): Prepared | string {
     const configFile = path.resolve(ctx.cwd, configArg);
@@ -441,7 +457,8 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     let config: WorkflowConfig;
     try { config = validateConfig(JSON.parse(bytes.toString("utf8"))) as WorkflowConfig; } catch (error) { return `bias-workflow: invalid config: ${error instanceof Error ? error.message : String(error)}`; }
     const output = path.resolve(ctx.cwd, outputArg ?? path.join(os.tmpdir(), `bias-workflow-${uuidv7()}`));
-    return { configFile, bytes, output, agreement: agreementText(configFile, config, output) };
+    const page = agreementPage(configFile, config, output, ctx.cwd);
+    return { configFile, bytes, output, agreement: page.text, ready: page.ready, open: page.open, written: page.written };
   }
 
   // Spawns the engine on an approved agreement. `approval` records how it was approved: the token and
@@ -461,18 +478,20 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
 
   const quote = (text: string) => (text.length > 300 ? `${text.slice(0, 300)}…` : text);
 
-  // Model-callable entry. The main session writes the config (intent, constraints, requirements,
-  // checks, candidates, evaluator) with its ordinary file tools, then calls `run` twice: the first call
-  // returns the agreement and a token, the model shows the agreement in the chat and asks the user,
-  // and the second call carries the token after the user has replied (see src/approval.mjs).
+  // Model-callable entry. The main session writes the config (spec, checks, candidates, evaluator
+  // and the `agreement` page) with its ordinary file tools, then calls `run` twice: the first call
+  // returns the page and a token, the model shows the page in the chat as returned, and the second
+  // call carries the token after the user has replied (see src/approval.mjs). A page with an
+  // undecided item comes back without a token: the user's answers go into the config first.
+  const SHOW = "exactly as returned: as markdown, not in a code fence, not shortened or reworded";
   pi.registerTool({
     name: "bias_workflow",
     label: "bias-workflow",
-    description: "Run the bias-workflow engine on a workflow config (action run), list runs and the context policy state (status), or validate a config without running it (validate). `run` without `approval` launches nothing: it returns the agreement (intent, constraints, requirements, checks, objectives, budget, verification, roles) and an approval token. Show the agreement to the user in the chat and ask for approval; only after the user explicitly approves in a reply, call `run` again with the same configFile and `approval: <token>`. The engine then runs detached and its bounded summary with `mainToVerify` arrives as a later message. Nothing is applied to the source by the engine.",
+    description: "Run the bias-workflow engine on a workflow config (action run), list runs and the context policy state (status), or validate a config without running it (validate). `run` without `approval` launches nothing: it returns the agreement, a short page rendered from the config's `agreement` section, and an approval token when no item on the page is undecided. Show the page to the user in the chat exactly as returned and wait; only after the user explicitly approves in a reply, call `run` again with the same configFile and `approval: <token>`. The engine then runs detached and its bounded summary with `mainToVerify` arrives as a later message. Nothing is applied to the source by the engine.",
     promptSnippet: "Launch, validate or inspect bias-workflow runs from a config file",
     promptGuidelines: [
       "Use bias_workflow when the user wants a task implemented and verified through the workflow (parallel candidates, trusted checks, transcript replay, cross-family review).",
-      "Before writing the config, concretize the request with the user as the bias-workflow skill describes: investigate read-only first, then resolve the remaining decisions one at a time. Write the config only when no decision is open, then call action run. It returns the agreement and an approval token without launching: show the user the full agreement in the chat (every item, nothing summarized away), ask whether to launch, and wait. Call run with `approval: <token>` only when the user's reply explicitly approves; a question or a requested change is not approval (edit the config and call run without approval again).",
+      "Before writing the config, concretize the request with the user as the bias-workflow skill describes: investigate read-only first, then resolve the fundamental decisions one at a time. Write the config together with its `agreement` section, the short page the user approves (fields and writing rules are in the skill); what is still undecided goes into that section as an open item, not into a choice of your own. Then call action run. It launches nothing and returns the page: show it to the user in the chat exactly as returned (as markdown, not in a code fence, not shortened or reworded) and wait. While an item is undecided no approval token is issued. Call run with `approval: <token>` only when the user's reply explicitly approves; an answer, a question or a requested change is not approval (edit the config, spec and agreement together, and call run without approval again).",
       "When the run's summary arrives, verify every item in summary.mainToVerify yourself before reporting.",
     ],
     parameters: Type.Object({
@@ -494,17 +513,25 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
       if (params.action === "validate") {
         const configFile = path.resolve(ctx.cwd, params.configFile);
         if (!existsSync(configFile)) return { content: [{ type: "text", text: `config not found: ${configFile}` }], details: {}, isError: true };
-        try { const config = validateConfig(JSON.parse(readFileSync(configFile, "utf8"))) as WorkflowConfig; return { content: [{ type: "text", text: `valid\n${agreementText(configFile, config, "(not run)")}` }], details: { valid: true } }; }
+        try { const config = validateConfig(JSON.parse(readFileSync(configFile, "utf8"))) as WorkflowConfig; const page = agreementPage(configFile, config, "(not run)", ctx.cwd); const state = !page.written ? "no agreement section" : page.ready ? "agreement ready" : `agreement not ready: ${undecided(page.open)}`; return { content: [{ type: "text", text: `valid (${state})\n\n${page.text}` }], details: { valid: true, ready: page.ready, open: page.open } }; }
         catch (error) { return { content: [{ type: "text", text: `invalid config: ${error instanceof Error ? error.message : String(error)}` }], details: { valid: false }, isError: true }; }
       }
       const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: { started: false }, isError: true });
       if (!params.approval) {
         const p = prepare(params.configFile, params.output, ctx);
         if (typeof p === "string") return fail(p);
+        // No token while an item is undecided: there is nothing the user could approve yet.
+        if (!p.ready) {
+          const text = `bias-workflow: not launched, and no approval token: ${undecided(p.open)}. Show the user the page below ${SHOW}. Then wait for their answers, write them into the config (spec and agreement together) and call bias_workflow run without approval again.\n\n${p.agreement}`;
+          return { content: [{ type: "text", text }], details: { started: false, ready: false, open: p.open, output: p.output } };
+        }
         const token = approvalToken(p.bytes, p.output);
         pi.appendEntry(RESULT, { kind: SHOWN, token, configFile: p.configFile, output: p.output, timestamp: new Date().toISOString() });
-        const text = `bias-workflow: not launched yet. Show this agreement to the user in the chat in full and ask whether to launch. Only after the user's reply explicitly approves, call bias_workflow run with configFile ${JSON.stringify(params.configFile)} and approval "${token}". Editing the config invalidates the token.\n\n${p.agreement}`;
-        return { content: [{ type: "text", text }], details: { started: false, approvalToken: token, output: p.output } };
+        const show = p.written
+          ? `Show the user the page below ${SHOW}. Then wait.`
+          : "This config has no `agreement` section, so the whole spec is listed instead of the approval page; add the section (see the bias-workflow skill) and call run again to get the page. Otherwise show the listing below to the user in full, ask whether to launch, and wait.";
+        const text = `bias-workflow: not launched yet. ${show} Only after the user's reply explicitly approves, call bias_workflow run with configFile ${JSON.stringify(params.configFile)} and approval "${token}". An answer, a question or a correction is not approval: edit the config (spec and agreement together) and call run without approval again; editing the config invalidates the token. Output: ${p.output}\n\n${p.agreement}`;
+        return { content: [{ type: "text", text }], details: { started: false, ready: true, approvalToken: token, output: p.output } };
       }
       const configFile = path.resolve(ctx.cwd, params.configFile);
       if (!existsSync(configFile)) return fail(`bias-workflow: config not found: ${configFile}`);
@@ -514,6 +541,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
       if (params.output && path.resolve(ctx.cwd, params.output) !== check.shown.output) return fail(`bias-workflow: not launched: the token was issued for output ${check.shown.output}`);
       const p = prepare(params.configFile, check.shown.output, ctx);
       if (typeof p === "string") return fail(p);
+      if (!p.ready) return fail(`bias-workflow: not launched: ${undecided(p.open)}`);
       const msg = launch(p, ctx, { token: params.approval, reply: quote(check.reply) });
       return { content: [{ type: "text", text: `${msg}\nThe summary arrives as a bias-workflow-result message when the run ends; verify its mainToVerify items yourself.` }], details: { started: true } };
     },
@@ -530,9 +558,11 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
         if (typeof p === "string") { ctx.ui.notify(p, "warning"); return; }
         if (!argv.includes("--yes")) {
           // The agreement goes into the chat, where it can be read at length; no dialog.
-          pi.sendMessage({ customType: RESULT, content: `bias-workflow agreement (not launched). To launch, run /bias-workflow run ${argv.slice(1).join(" ")} --yes\n\n${p.agreement}`, display: true, details: { kind: "agreement", configFile: p.configFile } });
+          const next = p.ready ? `To launch, run /bias-workflow run ${argv.slice(1).join(" ")} --yes` : `It cannot be launched yet: ${undecided(p.open)}. Answer them in the config first.`;
+          pi.sendMessage({ customType: RESULT, content: `bias-workflow agreement (not launched). ${next}\n\n${p.agreement}`, display: true, details: { kind: "agreement", configFile: p.configFile, ready: p.ready, open: p.open } });
           return;
         }
+        if (!p.ready) { ctx.ui.notify(`bias-workflow: not launched: ${undecided(p.open)}`, "warning"); return; }
         ctx.ui.notify(launch(p, ctx, { token: null, reply: "/bias-workflow run --yes" }), "info");
         return;
       }

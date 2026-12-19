@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { agreementProblem } from './agreement.mjs';
 
 export class WorkflowError extends Error {
   constructor(code, message) { super(message); this.name = 'WorkflowError'; this.code = code; }
@@ -73,7 +74,7 @@ export function validateVerification(value) {
   return out;
 }
 export function validateConfig(config) {
-  keys(config, ['schemaVersion', 'source', 'files', 'spec', 'checks', 'objectives', 'candidates', 'evaluator', 'integrator', 'evolver', 'specReviewer', 'budget', 'verification'], 'config');
+  keys(config, ['schemaVersion', 'source', 'files', 'spec', 'checks', 'objectives', 'candidates', 'evaluator', 'integrator', 'evolver', 'specReviewer', 'budget', 'verification', 'agreement'], 'config');
   validateVerification(config.verification);
   insist(config.schemaVersion === 1 && text(config.source), 'invalid_contract', 'schemaVersion 1 and source required');
   insist(Array.isArray(config.files) && config.files.length > 0 && config.files.every(text) && unique(config.files), 'invalid_contract', 'Explicit unique source file/directory allowlist required');
@@ -117,6 +118,9 @@ export function validateConfig(config) {
   // Optional: a driver job with no Pi output event for this long is stopped (default 600000 in the engine).
   if (config.budget.jobIdleTimeoutMs !== undefined) insist(Number.isSafeInteger(config.budget.jobIdleTimeoutMs) && config.budget.jobIdleTimeoutMs >= 10 && config.budget.jobIdleTimeoutMs <= 3600000, 'invalid_contract', 'budget.jobIdleTimeoutMs must be 10..3600000');
   insist(config.candidates.length <= 16, 'invalid_contract', 'At most 16 candidates');
+  // Optional: the approval page the user reads before a run (see agreement.mjs). The engine itself
+  // never reads it; it is checked here so that a page that hides a requirement cannot be approved.
+  if (config.agreement !== undefined) { const problem = agreementProblem(config); insist(problem === null, 'invalid_agreement', problem); }
   return config;
 }
 export function reviewVerdict(reply, spec, snapshotDigest) {

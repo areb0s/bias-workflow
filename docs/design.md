@@ -43,6 +43,7 @@ validate → pin → snapshot origin → freeze round contract
 ## 4. 명세와 증거의 결합
 
 - `spec.version`, `parentDigest`, `core`, `details`를 사용한다.
+- 합의서(`agreement`)는 `spec` 밖의 최상위 항목이다. 명세 digest에 들어가지 않고 후보와 평가자에게 전달되지 않는다. 승인 토큰은 설정 파일 전체를 묶으므로 합의서도 묶는다.
 - digest는 JSON 키를 정렬한 canonical 표현으로 계산한다. 같은 값의 키 순서 차이는 버전 차이가 아니다.
 - core의 intent/requirements/constraints는 자동 진화에서 byte-equivalent canonical 값이어야 한다.
 - core constraint 문자열도 `constraint-1`, `constraint-2` 등의 별도 판정 항목으로 파생한다. 평가자가 제약 검토를 빠뜨릴 수 없다.
