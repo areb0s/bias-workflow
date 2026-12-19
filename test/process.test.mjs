@@ -17,6 +17,16 @@ test('nonzero exit, malformed JSON and explicit BLOCKED are not success',async()
 test('timeout terminates owned work and retains an explicit blocked reason',async()=>{
   const result=await execute('setInterval(()=>{},1000)',{timeoutMs:150}); assert.equal(result.status,'blocked');assert.equal(result.reason,'timeout');
 });
+test('a paused process is not timed out until the pause allowance runs out',async()=>{
+  const waited=await execute('setTimeout(()=>console.log(JSON.stringify({status:"completed"})),500)',{timeoutMs:150,isPaused:()=>true,pausePollMs:20});
+  assert.equal(waited.status,'completed');
+  const stuck=await execute('setInterval(()=>{},1000)',{timeoutMs:150,isPaused:()=>true,pausePollMs:20,maxPausedMs:100});
+  assert.equal(stuck.status,'blocked'); assert.equal(stuck.reason,'timeout');
+});
+test('a driver blocked reason such as an unanswered approval is kept in the failure',()=>{
+  const result={status:'blocked',stdout:'{"status":"blocked","code":"approval_timeout","reason":"승인 못 받음: x"}',reason:'nonzero_exit',exitCode:1};
+  assert.throws(()=>parseReply(result),e=>e.code==='job_blocked' && e.message.includes('; 승인 못 받음: x'));
+});
 test('output limit and cancellation are not truncated successes',async()=>{
   const result=await execute('process.stdout.write("x".repeat(20000));setInterval(()=>{},1000)',{maxOutputBytes:1024});
   assert.equal(result.status,'blocked');assert.equal(result.reason,'output_limit');assert.ok(Buffer.byteLength(result.stdout)<=1024);

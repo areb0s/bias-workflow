@@ -15,6 +15,18 @@ async function main() {
     if(!request.retry || mode==='provider-error-twice') { await writeFile(file,'export function unique(values) { return [...new Set(values)]; }\n'); console.log(JSON.stringify({status:'blocked',code,reason:code==='invalid_reply' ? "Model response is not a JSON object: Unexpected token 'T'" : 'Model/provider error: The model failed mid-stream.'})); process.exitCode=1; return; }
     console.log(JSON.stringify({status:'completed',summary:'resubmitted: '+request.retry.reason})); return;
   }
+  // Timeout fixtures: the first attempt times out (idle or overall) after writing work; the retry completes.
+  if(['idle-then-continue','job-timeout-then-ok'].includes(mode) && request.role==='implement') {
+    if(!request.retry) {
+      await writeFile(file,'export function unique(values) { return [...new Set(values)]; }\n');
+      if(mode==='idle-then-continue') { const sessions=path.join(request.artifacts,'sessions'); await mkdir(sessions,{recursive:true}); await writeFile(path.join(sessions,'s.jsonl'),JSON.stringify({type:'session'})+'\n'); }
+      const code=mode==='idle-then-continue' ? 'idle_timeout' : 'job_timeout';
+      console.log(JSON.stringify({status:'blocked',code,reason:code==='idle_timeout' ? 'No Pi activity for 600000ms' : 'Pi job exceeded 900000ms'})); process.exitCode=1; return;
+    }
+    console.log(JSON.stringify({status:'completed',summary:'continued'})); return;
+  }
+  // As the pi-driver reports an implement run that completed although a tool call was denied.
+  if(mode==='permission-block' && request.role==='implement') { console.log(JSON.stringify({...await respond(request,'set'),permissionBlocks:[{tool:'bash',detail:'needs_authorization: fixture denial'}]})); return; }
   if(mode==='blocked') { console.log(JSON.stringify({status:'blocked',reason:'needs_authorization: fixture denial'})); return; }
   if(request.role==='implement' && ['wrong','double','triple','keep','tamper-check'].includes(mode)) {
     await new Promise(r=>setTimeout(r,120));

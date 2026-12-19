@@ -48,12 +48,16 @@ import { prepareBriefRequest, acceptBrief, lastCompactionSummary, livePrefixOf, 
 import { estimateTokensFromText } from "../src/context/brief.mjs";
 import { validateConfig } from "../src/contracts.mjs";
 import { approvalToken, checkApproval, LAUNCHED, SHOWN } from "../src/approval.mjs";
+import { progressLines, readRunProgress } from "../src/progress-view.mjs";
+import { answerFor, askClosed, pendingAsks, writeAnswer } from "../src/asks.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(HERE, "..", "src", "cli.mjs");
 const ENTRY = "bias-workflow-context";
 const RESULT = "bias-workflow-result";
 const EARLIER = "bias-workflow-earlier";
+const PROGRESS = "bias-workflow";
+const PROGRESS_POLL_MS = 2000;
 
 type Policy = ReturnType<typeof createContextPolicy>;
 // Shape of a validated workflow config as far as the agreement summary needs it (contracts.mjs is JS).
@@ -69,10 +73,21 @@ type WorkflowConfig = {
   objectives: { metric: string; direction: string; minImprovement: number; maxRegression: number }[];
   candidates: { id: string; driver: { command: string[] } }[];
   evaluator: { command: string[] };
-  budget: { rounds: number; concurrency: number; jobTimeoutMs: number; measurementRepeats: number };
+  budget: { rounds: number; concurrency: number; jobTimeoutMs: number; jobIdleTimeoutMs?: number; measurementRepeats: number };
   verification?: Record<string, unknown>;
 };
-type Launch = { id: string; configFile: string; output: string; pid: number | null; startedAt: string; status: "running" | "completed" | "failed"; exitCode: number | null };
+type Launch = { id: string; configFile: string; output: string; pid: number | null; startedAt: string; status: "running" | "completed" | "failed"; exitCode: number | null; restored?: boolean };
+// A permission ask relayed from a candidate's Pi (src/asks.mjs, written by src/pi-driver.mjs).
+type AskEntry = {
+  askFile: string; answerFile: string; jobDir: string; key: string;
+  ask: { method?: string; title?: string; options?: string[] | null; message?: string; placeholder?: string | null; prefill?: string | null; role?: string; candidate?: string; job?: string };
+};
+
+// True while the process exists (EPERM: it exists but belongs to someone else).
+function pidAlive(pid: number | null | undefined): boolean {
+  if (!pid) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
 
 // A full-width rule, optionally with a centred ASCII label: `──────── compact ────────`.
 function labelledRule(label: string, color: (text: string) => string): Component {
@@ -92,6 +107,108 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
   let configProblems: string[] = [];
   const launches = new Map<string, Launch>();
 
+  // Live progress of launched runs: while one is running, every 2 s the journal and the jobs'
+  // progress.json files are read (polling, no fs.watch) and shown in a widget below the editor
+  // and in the footer status. Display only: nothing here goes to the model or the session.
+  let progressTimer: ReturnType<typeof setInterval> | null = null;
+  let progressCtx: ExtensionContext | null = null;
+  function refreshProgress(): void {
+    // Runs restored from an earlier session have no exit handler: they end when summary.json
+    // appears or their engine process is gone.
+    for (const l of [...launches.values()]) {
+      if (!l.restored || l.status !== "running") continue;
+      let parsed = false;
+      try { JSON.parse(readFileSync(path.join(l.output, "summary.json"), "utf8")); parsed = true; } catch { /* not written yet */ }
+      if (parsed || !pidAlive(l.pid)) finishLaunch(l, parsed ? 0 : null);
+    }
+    const active = [...launches.values()].filter((l) => l.status === "running");
+    const ctx = progressCtx;
+    if (!active.length) {
+      if (progressTimer) { clearInterval(progressTimer); progressTimer = null; }
+      try { if (ctx?.hasUI) { ctx.ui.setWidget(PROGRESS, undefined); ctx.ui.setStatus(PROGRESS, undefined); } } catch { /* display only */ }
+      return;
+    }
+    if (!ctx?.hasUI) return;
+    // Permission asks of candidates' Pi sessions: each is shown once in this session's UI and the
+    // user's answer is written back for the driver. An ask left unanswered keeps the job paused.
+    let waiting = 0;
+    for (const l of active) {
+      let asks: AskEntry[] = [];
+      try { asks = pendingAsks(l.output) as AskEntry[]; } catch { /* next tick */ }
+      waiting += asks.length;
+      for (const entry of asks) {
+        if (handled.has(entry.answerFile)) continue;
+        handled.add(entry.answerFile);
+        askQueue.push(entry);
+      }
+    }
+    if (askQueue.length) void drainAsks();
+    try {
+      const { lines, running } = progressLines(active.map((l) => ({ id: l.id, view: readRunProgress(l.output) })));
+      ctx.ui.setWidget(PROGRESS, lines, { placement: "belowEditor" });
+      ctx.ui.setStatus(PROGRESS, `bias-workflow: ${running} running${waiting ? `, 승인 대기 ${waiting}` : ""}`);
+    } catch { /* display only; the next tick tries again */ }
+  }
+
+  // One dialog at a time, in arrival order.
+  const askQueue: AskEntry[] = [];
+  const handled = new Set<string>();
+  let asking = false;
+  async function drainAsks(): Promise<void> {
+    if (asking) return;
+    asking = true;
+    try {
+      while (askQueue.length) {
+        const entry = askQueue.shift() as AskEntry;
+        const ctx = progressCtx;
+        if (!ctx?.hasUI) { handled.delete(entry.answerFile); continue; }
+        if (askClosed(entry)) continue;
+        await askUser(ctx, entry);
+      }
+    } finally { asking = false; }
+  }
+  async function askUser(ctx: ExtensionContext, entry: AskEntry): Promise<void> {
+    const { ask } = entry;
+    const where = [ask.role, ask.candidate, ask.job].filter((part) => typeof part === "string" && part).join("/");
+    const title = `bias-workflow 승인 대기${where ? ` [${where}]` : ""}\n${ask.title ?? ""}`;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    // The dialog closes by itself when the ask is answered elsewhere or its job ends.
+    const watcher = setInterval(() => { if (askClosed(entry)) controller.abort(); }, 1000);
+    watcher.unref?.();
+    try {
+      const method = ask.method ?? "";
+      let result: unknown;
+      if (method === "select") result = await ctx.ui.select(title + (ask.message ? `\n${ask.message}` : ""), ask.options ?? [], { signal, blockedKind: "permission" });
+      else if (method === "confirm") result = await ctx.ui.confirm(title, ask.message ?? "", { signal });
+      else if (method === "input") result = await ctx.ui.input(title, ask.placeholder ?? undefined, { signal });
+      else if (method === "editor") result = await ctx.ui.editor(title, ask.prefill ?? undefined);
+      else { writeAnswer(entry.answerFile, { cancelled: true }); return; }
+      if (signal.aborted || askClosed(entry)) return;
+      writeAnswer(entry.answerFile, answerFor(method, result));
+    } catch {
+      // Not answered: ask again on the next tick unless the ask closed meanwhile.
+      if (!signal.aborted) handled.delete(entry.answerFile);
+    } finally { clearInterval(watcher); }
+  }
+
+  // Ends a launched run: status, progress display, and the bounded summary posted into the session.
+  function finishLaunch(record: Launch, code: number | null): void {
+    if (record.status !== "running") return;
+    const { id, output } = record;
+    record.status = code === 0 ? "completed" : "failed"; record.exitCode = code;
+    refreshProgress();
+    let summary: unknown = null;
+    try { summary = JSON.parse(readFileSync(path.join(output, "summary.json"), "utf8")); } catch { /* engine blocked before writing a summary */ }
+    const text = summary ? `bias-workflow run ${id} finished (exit ${code}). Summary (bounded; evidence in ${output}/result.json):\n${JSON.stringify(summary, null, 2)}` : `bias-workflow run ${id} ended with exit ${code} and no summary.json; inspect ${output}/events.jsonl.`;
+    pi.sendMessage({ customType: RESULT, content: text, display: true, details: { id, output, exitCode: code, summary } }, { deliverAs: "followUp", triggerTurn: true });
+  }
+  function watchProgress(ctx: ExtensionContext): void {
+    progressCtx = ctx;
+    if (!progressTimer) { progressTimer = setInterval(refreshProgress, PROGRESS_POLL_MS); progressTimer.unref?.(); }
+    refreshProgress();
+  }
+
   function ensurePolicy(ctx: ExtensionContext): Policy {
     const loaded = loadContextConfig({ projectDir: ctx.cwd, homeDir: os.homedir() });
     configProblems = loaded.problems;
@@ -106,6 +223,19 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
   pi.on("before_provider_request", (event) => { livePrefix = livePrefixOf(event.payload); });
 
   pi.on("session_start", (_event, ctx) => {
+    progressCtx = ctx;
+    // Runs launched by an earlier process of this session that are still running: watch them again
+    // so their progress shows and their pending asks reach this UI.
+    let restored = 0;
+    for (const entry of ctx.sessionManager.getEntries()) {
+      if (entry.type !== "custom" || entry.customType !== RESULT) continue;
+      const data = entry.data as { kind?: string; id?: string; configFile?: string; output?: string; pid?: number | null; startedAt?: string } | undefined;
+      if (data?.kind !== LAUNCHED || !data.id || !data.output || launches.has(data.id)) continue;
+      if (existsSync(path.join(data.output, "summary.json")) || !pidAlive(data.pid)) continue;
+      launches.set(data.id, { id: data.id, configFile: data.configFile ?? "", output: data.output, pid: data.pid ?? null, startedAt: data.startedAt ?? "", status: "running", exitCode: null, restored: true });
+      restored++;
+    }
+    if (restored) watchProgress(ctx);
     policy = null;
     lastUserText = "";
     livePrefix = null;
@@ -295,7 +425,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
       `Assumptions, non-binding (${assumptions.length}):`, ...lines(assumptions),
       `Checks: ${config.checks.map((c) => `${c.id} covers ${c.covers.join("+")}`).join("; ")}`,
       `Objectives: ${config.objectives.map((o) => `${o.metric} ${o.direction} (min +${o.minImprovement}, max regression ${o.maxRegression})`).join("; ")}`,
-      `Budget: rounds ${config.budget.rounds}, concurrency ${config.budget.concurrency}, job timeout ${config.budget.jobTimeoutMs} ms, repeats ${config.budget.measurementRepeats}`,
+      `Budget: rounds ${config.budget.rounds}, concurrency ${config.budget.concurrency}, job timeout ${config.budget.jobTimeoutMs} ms, idle timeout ${config.budget.jobIdleTimeoutMs ?? 600000} ms${config.budget.jobIdleTimeoutMs === undefined ? " (default)" : ""}, repeats ${config.budget.measurementRepeats}`,
       `Verification: ${Object.entries(v).map(([k, val]) => `${k}=${JSON.stringify(val)}`).join(", ") || "defaults"}`,
       `Roles: ${models.join("; ")}`, "",
       "Completion: the run ends with artifactVerdict pass/fail/unknown; nothing is applied to the source. The main session verifies summary.mainToVerify itself.",
@@ -323,14 +453,9 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     const record: Launch = { id, configFile, output, pid: child.pid ?? null, startedAt: new Date().toISOString(), status: "running", exitCode: null };
     launches.set(id, record);
     pi.appendEntry(RESULT, { kind: LAUNCHED, ...record, approval: approval.token, approvalReply: approval.reply, agreement });
-    child.on("exit", (code) => {
-      record.status = code === 0 ? "completed" : "failed"; record.exitCode = code;
-      let summary: unknown = null;
-      try { summary = JSON.parse(readFileSync(path.join(output, "summary.json"), "utf8")); } catch { /* engine blocked before writing a summary */ }
-      const text = summary ? `bias-workflow run ${id} finished (exit ${code}). Summary (bounded; evidence in ${output}/result.json):\n${JSON.stringify(summary, null, 2)}` : `bias-workflow run ${id} ended with exit ${code} and no summary.json; inspect ${output}/events.jsonl.`;
-      pi.sendMessage({ customType: RESULT, content: text, display: true, details: { id, output, exitCode: code, summary } }, { deliverAs: "followUp", triggerTurn: true });
-    });
+    child.on("exit", (code) => finishLaunch(record, code));
     child.unref();
+    watchProgress(ctx);
     return `bias-workflow: run ${id} started (pid ${record.pid ?? "?"}); output ${output}\nApproved by: ${JSON.stringify(approval.reply)}`;
   }
 

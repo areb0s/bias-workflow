@@ -1,12 +1,13 @@
 import path from 'node:path';
 import { readFile, writeFile, mkdir, realpath } from 'node:fs/promises';
+import { readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { validateConfig, validateVerification, validateEvolution, digest, bytesDigest, insist, allRequirements, reviewVerdict, parseEvidenceRef, median, better, withinRegressions } from './contracts.mjs';
 import { findSessionFile, replayTranscript, replayFeedback } from './verify/replay.mjs';
 import { hygiene } from './verify/hygiene.mjs';
 import { tree, snapshot, assertTree, pinFiles, assertPins, noLinks, isInside, writeJson, readJson, ensureNewDirectory, createJournal, relativeFile } from './storage.mjs';
-import { runProcess, parseReply, parallelMap, expandCommand, RESUBMITTABLE_CODES } from './process.mjs';
+import { runProcess, parseReply, parallelMap, expandCommand, RESUBMITTABLE_CODES, APPROVAL_TIMEOUT_MS } from './process.mjs';
 import { compactSummary } from './report.mjs';
 
 export async function loadConfig(file) {
@@ -37,10 +38,16 @@ export async function runWorkflow({configFile,output,signal}) {
     await guard();
     const key=String(++nextJob).padStart(4,'0');
     const dir=path.join(root,'jobs',key); await mkdir(dir,{recursive:true});
-    const request={protocol:1,role,requestId:key,workspace,artifacts:dir,...payload};
+    // The driver enforces its own overall/idle limits below the engine timeout (jobTimeoutMs) and
+    // caps the idle limit at its overall limit, so the idle default is forwarded unchanged.
+    const request={protocol:1,role,requestId:key,workspace,artifacts:dir,jobTimeoutMs:b.jobTimeoutMs,jobIdleTimeoutMs:b.jobIdleTimeoutMs ?? 600000,...payload};
     await writeJson(path.join(dir,'request.json'),request);
-    await journal.record('job_started',{job:key,role});
-    const result=await runProcess({command:expandCommand(driver.command,{configDir,workspace,artifacts:dir}),cwd:workspace,input:JSON.stringify(request),timeoutMs:b.jobTimeoutMs,maxOutputBytes:b.maxOutputBytes,signal,logPrefix:path.join(dir,'process')});
+    await journal.record('job_started',{job:key,role,candidate:typeof request.candidate === 'string' ? request.candidate : null});
+    // While the driver relays a permission ask (asks/X.ask.json without X.answer.json) the job limit
+    // stands still; the driver itself fails the job after its approval limit.
+    const asks=path.join(dir,'asks');
+    const isPaused=()=>{ try { const names=new Set(readdirSync(asks)); for(const name of names) if(name.endsWith('.ask.json') && !names.has(name.slice(0,-'.ask.json'.length)+'.answer.json')) return true; } catch {} return false; };
+    const result=await runProcess({command:expandCommand(driver.command,{configDir,workspace,artifacts:dir}),cwd:workspace,input:JSON.stringify(request),timeoutMs:b.jobTimeoutMs,maxOutputBytes:b.maxOutputBytes,signal,logPrefix:path.join(dir,'process'),isPaused,pausePollMs:250,maxPausedMs:APPROVAL_TIMEOUT_MS+120000});
     const record={job:key,role,pid:result.pid,status:result.status,reason:result.reason,error:result.error,startedAt:result.startedAt,endedAt:result.endedAt,elapsedMs:result.elapsedMs,exitCode:result.exitCode,usage:null};
     jobs.push(record);
     await writeJson(path.join(dir,'process.json'),record);
@@ -54,6 +61,7 @@ export async function runWorkflow({configFile,output,signal}) {
       return reply;
     } catch(error) {
       record.status='blocked'; record.reason=error.code ?? 'error';
+      if(error && typeof error === 'object') error.jobDir=dir;
       throw error;
     } finally {
       await writeJson(path.join(dir,'terminal.json'),record);
@@ -217,23 +225,31 @@ export async function runWorkflow({configFile,output,signal}) {
       const settled=await parallelMap(config.candidates,b.concurrency,async candidate=>{
         const workspace=path.join(roundDir,candidate.id);
         await snapshot(accepted.path,workspace,undefined,b.maxSnapshotBytes);
-        const payload={spec,specDigest:digest(spec),objectives:config.objectives,baselineDigest:accepted.digest};
+        const payload={spec,specDigest:digest(spec),objectives:config.objectives,baselineDigest:accepted.digest,candidate:candidate.id};
         let reply, retried=0;
         try { reply=await job(candidate.driver,'implement',workspace,payload); }
         catch(error) {
-          // One resubmit on the same workspace when the worker's final reply was not a JSON object or
-          // the model/provider failed mid-run (neither is a permission or harness failure). The files
-          // stay as the first process left them; the second process is told why it is being asked.
+          // One continuation on the same workspace when the worker's final reply was not a JSON object,
+          // the model/provider failed mid-run, or the driver stopped Pi for idling or exceeding its job
+          // limit (none is a permission or harness failure). When the failed job left a Pi session, the
+          // continuation forks it (continueFrom) so the model keeps its context; otherwise it is a fresh
+          // retry. The files stay as the first process left them. A second failure blocks the candidate.
           if(!RESUBMITTABLE_CODES.includes(error.code)) throw error;
           retried=1;
-          await journal.record('job_resubmitted',{candidate:candidate.id,reason:error.code,detail:error.message.slice(0,300)});
-          reply=await job(candidate.driver,'implement',workspace,{...payload,retry:{attempt:1,reason:error.code,detail:error.message.slice(0,300)}});
+          const detail=String(error.message ?? '').slice(0,300);
+          const sessionFile=error.jobDir ? findSessionFile(path.join(error.jobDir,'sessions')) : null;
+          const continueFrom=sessionFile ? path.resolve(sessionFile) : null;
+          await journal.record('job_resubmitted',{candidate:candidate.id,reason:error.code,detail,continueFrom});
+          const retryPayload=continueFrom
+            ? {...payload,continueFrom,retry:{attempt:1,reason:error.code,detail,instruction:'Continue the forked session: finish the remaining work and return the final JSON reply object.'}}
+            : {...payload,retry:{attempt:1,reason:error.code,detail}};
+          reply=await job(candidate.driver,'implement',workspace,retryPayload);
         }
         const manifest=await tree(workspace,undefined,b.maxSnapshotBytes);
         // Seal by copy after process completion; subsequent reviews get another isolated copy.
         const artifactPath=path.join(roundDir,candidate.id+'-artifact');
         await snapshot(workspace,artifactPath,undefined,b.maxSnapshotBytes);
-        return {id:candidate.id,retried,artifact:{path:artifactPath,digest:manifest.digest},provenance:reply};
+        return {id:candidate.id,retried,...(Array.isArray(reply.permissionBlocks) && reply.permissionBlocks.length ? {permissionBlocks:reply.permissionBlocks} : {}),artifact:{path:artifactPath,digest:manifest.digest},provenance:reply};
       });
       const failures=settled.filter(r=>r.status==='rejected');
       if(failures.length) {

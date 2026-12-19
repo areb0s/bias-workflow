@@ -52,7 +52,7 @@
 - frozen config 및 pin된 검사 입력을 보관하고 hash 대조.
 - CLI의 구조 검증과 실제 실행 구분, 완료/PASS가 아닌 경우 exit 2.
 - 메인 전달용 요약 16 KiB 한도 및 실패·미확인 개수 보존.
-- Pi 이벤트의 settled/stop 확인, permission/extension 오류 차단, 읽기 전용 역할의 도구 선택, LF JSONL 파싱, 누락 usage를 null로 유지.
+- Pi 이벤트의 settled/stop 확인, permission/extension 오류 차단(implement 역할의 권한 거부는 유효한 완료 응답일 때만 `permissionBlocks`로 기록·보고, 그 외에는 차단), 읽기 전용 역할의 도구 선택, LF JSONL 파싱, 누락 usage를 null로 유지.
 
 ## 증거 위치
 

@@ -102,6 +102,15 @@ PowerShell에서는 `$env:V2_PI_CLI = 'C:\...\dist\bundle\cli.js'`로 설정한�
 | `evolver`, `specReviewer` | 둘을 함께 설정하면 다음 라운드용 상세 명세 제안·독립 검토 |
 | `budget` | 라운드, 후보 동시성, 작업 timeout, 출력량, 측정 반복, 사본 크기 한도 |
 
+#### 작업 timeout (`budget.jobTimeoutMs`, `budget.jobIdleTimeoutMs`)
+
+| 키 | 의미 |
+|---|---|
+| `jobTimeoutMs` | 필수. 작업(드라이버 프로세스) 하나의 전체 한도(ms). 엔진이 이 시간이 지나면 프로세스 트리를 강제 종료한다. 모든 드라이버 요청에 `jobTimeoutMs`로 전달되며, Pi 어댑터는 jobTimeoutMs에서 max(10%, min(5초, 50%))를 뺀 시점(항상 50% 이상 100% 미만)에 먼저 Pi를 종료하고 `{"status":"blocked","code":"job_timeout"}`를 돌려준다. 예시 설정(`examples/pi-workflow.json`)은 3600000(1시간)이다 |
+| `jobIdleTimeoutMs` | 선택. 기본 600000(10분), 허용 범위 10..3600000의 정수. Pi stdout에 완전한 JSON 이벤트 줄이 이 시간 동안 없으면 유휴로 본다. 모든 드라이버 요청에 `jobIdleTimeoutMs`로 그대로 전달되며, 실제 유휴 한도는 어댑터의 전체 한도로 상한이 걸린다(`jobTimeoutMs` 기반). `agent_settled` 전에 유휴가 되면 `idle_timeout`으로 차단되고, `agent_settled` 이후의 유휴는 정상 완료로 처리한다(받은 이벤트로 응답을 만든다) |
+
+구현 작업이 `invalid_reply`, `provider_error`, `idle_timeout`, `job_timeout`(`RESUBMITTABLE_CODES`)으로 끝나면 엔진은 그 후보에 대해 한 번만 이어서 실행한다. 실패한 작업이 Pi 세션 파일을 남겼으면 `continueFrom`으로 그 세션을 `--fork`해 이어 가고, 없으면 기존처럼 `retry`만 붙인 새 실행이다. 두 번째 실패는 후보를 차단한다. 실행 중 Pi 어댑터는 `<artifacts>/progress.json`에 진행 상태(역할, 후보, 경과, 최근 도구·텍스트, 유휴 시간)를 초당 최대 한 번 덮어쓰고, Pi 확장은 이를 2초마다 읽어 위젯과 상태 줄로 보여 준다.
+
 모든 명령은 **argv 배열**이며 셸 문자열로 해석하지 않는다. 인자의 `{configDir}`, `{workspace}`, `{artifacts}`만 경로로 치환한다. 자격 증명을 인자나 설정에 넣지 않는다.
 
 원본을 쓰기 대상으로 주지 않는다. 검사 코드·fixture와 실행 설정은 원본 밖에 두고, `verifierFiles`에 검사에 중요한 코드·fixture를 모두 포함한다. 검사에서 import하는 의존 파일도 명시적으로 pin해야 한다.
@@ -152,7 +161,7 @@ run/
   summary.json               최대 16 KiB의 전달 요약
 ```
 
-`summary.json`의 `mainToVerify`는 선택된 결과에 대해 평가자가 확정하지 못한 요구(unknown), `certain`이 아닌 관측(`file:line`과 severity), 검증 층 경고를 모은 목록이다. 메인 세션은 이 목록을 직접 실행·확인한다(하네스는 필터일 뿐 최종 판단을 대신하지 않는다). 검증 층 설정은 `verification` 키(프로토콜 문서 3a).
+`summary.json`의 `mainToVerify`는 선택된 결과에 대해 평가자가 확정하지 못한 요구(unknown), `certain`이 아닌 관측(`file:line`과 severity), 검증 층 경고를 모은 목록이다. 맨 앞에는 구현 중 권한 시스템이 거부한 도구 호출(`permission-block`, 선택 여부와 무관하게 모든 후보, 최대 4건)이 온다. 메인 세션은 이 목록을 직접 실행·확인한다(하네스는 필터일 뿐 최종 판단을 대신하지 않는다). 검증 층 설정은 `verification` 키(프로토콜 문서 3a).
 
 메인 세션에는 우선 `summary.json`만 전달하고 필요한 근거만 추가 조회한다. 요약에서 잘린 내용은 개수와 `truncated` 표시를 남긴다. **요약 크기 제한이 실제 모델 컨텍스트 절감 효과를 입증하지는 않는다.** 메인 컨텍스트 토큰은 미측정(null)으로 남긴다.
 

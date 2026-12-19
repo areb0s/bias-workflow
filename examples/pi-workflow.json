@@ -107,7 +107,7 @@
   "budget": {
     "rounds": 2,
     "concurrency": 2,
-    "jobTimeoutMs": 900000,
+    "jobTimeoutMs": 3600000,
     "maxOutputBytes": 1048576,
     "measurementRepeats": 3,
     "maxSnapshotBytes": 1048576

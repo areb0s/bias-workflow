@@ -12,6 +12,8 @@
 {"status":"blocked","reason":"needs_authorization: ..."}
 ```
 
+권한 거부의 보고(implement 역할만): Pi 드라이버는 implement 실행 중 권한 시스템이 거부한 도구 호출을 차단 대신 **기록**한다. 거부는 그대로 유지되며 승인·우회·재시도는 없다. 작업자가 그 호출 없이 유효한 `completed` JSON으로 끝낸 경우에만 응답에 `permissionBlocks: [{tool, detail}]`(최대 20건, 드라이버만 기록하고 모델이 써 넣은 값은 버린다)가 붙고, 엔진은 이를 후보 기록에 보존해 `summary.json`의 `counts.permissionBlocks`와 `mainToVerify`의 `permission-block` 항목으로 메인 세션에 전달한다. 거부가 있었는데 그 밖의 방식으로 끝난 실행(미완료, 잘못된 응답, `blocked` 응답)은 종전대로 권한 차단이며 재제출하지 않는다. 다른 역할과 `extension_error`는 첫 거부에서 즉시 차단한다(E2E timeout-progress run1: 구현·검사를 모두 끝낸 후보가 scratch 디렉터리 `rm -rf` 한 번의 거부로 19분짜리 결과와 함께 라운드를 차단했다).
+
 공통 요청:
 
 ```json
@@ -39,6 +41,8 @@
 ```
 
 summary는 구현자의 설명이지 평가 근거를 대신하는 PASS가 아니다. 실제 파일을 봉인 사본으로 만들고 별도 검사·평가한다.
+
+`permissionBlocks`는 드라이버가 붙이는 선택 필드다(공통 절의 "권한 거부의 보고"). 있으면 후보 기록과 `mainToVerify`에 실리며 verdict는 바꾸지 않는다: 거부된 호출 없이 만들어진 결과물도 같은 검사·평가를 받는다.
 
 `commandsRun`은 선택 사항이며 구현자가 자기 결과를 확인하려고 실제로 실행한 명령을 **실행한 그대로** 적는다. 검증 층(아래 3a)이 이 목록을 세션 전사와 대조한다. 어떤 러너를 쓰는지는 구현자의 자유다. 전사에 없는 명령은 보고 결함(경고)이고, 통과했다고 적었는데 전달된 사본에서 실패하면 차단이다.
 

@@ -118,3 +118,14 @@ test('an observation that cites a file outside the artifact is kept as text with
   assert.ok(e.verification.items.some(i=>i.class==='warning:observation-ref-not-in-workspace'));
   assert.equal(e.verdict,'pass');
 });
+test('a permission denial an implement worker reports does not block the candidate: it is kept on the record and listed first for the main session',async()=>{
+  const ctx=await setup({alpha:'permission-block'}); const result=await run(ctx);
+  assert.equal(result.status,'completed');
+  const a=alpha(result);
+  assert.deepEqual(a.permissionBlocks,[{tool:'bash',detail:'needs_authorization: fixture denial'}]);
+  assert.equal(a.provenance,undefined); assert.equal(a.retried,0); assert.equal(a.evaluation.verdict,'pass');
+  const beta=result.rounds[0].candidates.find(c=>c.id==='beta'); assert.equal(beta.permissionBlocks,undefined);
+  const summary=JSON.parse(await readFile(path.join(ctx.output,'summary.json'),'utf8'));
+  assert.equal(summary.counts.permissionBlocks,1);
+  assert.equal(summary.mainToVerify[0].kind,'permission-block'); assert.equal(summary.mainToVerify[0].candidate,'alpha');
+});

@@ -111,9 +111,11 @@ export function validateConfig(config) {
   command(config.evaluator, 'evaluator');
   for (const k of ['integrator', 'evolver', 'specReviewer']) if (config[k] !== undefined) command(config[k], k);
   insist(Boolean(config.evolver) === Boolean(config.specReviewer), 'invalid_contract', 'Evolution requires a separate specification reviewer');
-  keys(config.budget, ['rounds', 'concurrency', 'jobTimeoutMs', 'maxOutputBytes', 'measurementRepeats', 'maxSnapshotBytes'], 'budget');
+  keys(config.budget, ['rounds', 'concurrency', 'jobTimeoutMs', 'maxOutputBytes', 'measurementRepeats', 'maxSnapshotBytes', 'jobIdleTimeoutMs'], 'budget');
   const limits = {rounds:[1,20], concurrency:[2,16], jobTimeoutMs:[10,3600000], maxOutputBytes:[1024,67108864], measurementRepeats:[1,31], maxSnapshotBytes:[1024,1073741824]};
   for (const [key,[min,max]] of Object.entries(limits)) insist(Number.isSafeInteger(config.budget[key]) && config.budget[key] >= min && config.budget[key] <= max, 'invalid_contract', `budget.${key} must be ${min}..${max}`);
+  // Optional: a driver job with no Pi output event for this long is stopped (default 600000 in the engine).
+  if (config.budget.jobIdleTimeoutMs !== undefined) insist(Number.isSafeInteger(config.budget.jobIdleTimeoutMs) && config.budget.jobIdleTimeoutMs >= 10 && config.budget.jobIdleTimeoutMs <= 3600000, 'invalid_contract', 'budget.jobIdleTimeoutMs must be 10..3600000');
   insist(config.candidates.length <= 16, 'invalid_contract', 'At most 16 candidates');
   return config;
 }
