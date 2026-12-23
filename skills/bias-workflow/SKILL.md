@@ -1,38 +1,171 @@
 ---
 name: bias-workflow
-description: Route coding requests by how much is still undecided. Concretize the request with the user before changing anything, do fully specified work directly, and propose the bias_workflow engine (parallel candidates, trusted checks, independent evaluation) when the design is left open and several designs would fit, however small the change. Use for coding requests; the engine itself runs only when the user chooses it.
+description: The way every coding request is handled, however small - any request to add, change, fix or refactor code. Before any file change, align the user's intent with questions and wait for the user to confirm it as one sentence. Then decide alone between a single implementation and independent parallel candidates run through pi-subagents (same message to every candidate, criteria written first and kept from them, a read-only judge from another model family than the main session, one base with hand grafts), and verify the result by running it. Never skipped and never offered as an option.
 ---
 
-# Bias Workflow
+# bias-workflow
 
-The main session keeps judgment and the user's intent. It does not reduce the request to a procedure, and it does not run expensive machinery by default.
+Every coding request takes the same path:
 
-## Route the request
+request → alignment by questions → intent confirmation → fork (single implementation / independent parallel candidates) → implementation → verification
 
-| Situation | What to do |
+It exists for two reasons. The user may not have said what they mean, so the intent is aligned and confirmed before anything is built. One model output is one sample and its maker favours it, so a result counts only after it has been run, and where the shape is open, independent results are compared.
+
+- Change nothing in the project before the user confirms the intent.
+- After the confirmation, keep going without asking, except in the cases under "After implementation starts".
+- This text fixes what is carried and what is checked. How to build is left to whoever implements.
+
+## What is carried
+
+| Item | Set by | What it is |
+|---|---|---|
+| 요청 원문 (the request) | user | The user's first request, verbatim. |
+| 의도 (the intent) | user | The one sentence the user confirmed. |
+| 사용자가 고른 내용 (chosen lines) | user | The lines the user confirmed during alignment, in the user's words. |
+| 확인된 사실 (the facts file) | you | How the existing code behaves now, with locations. |
+| 평가 기준 (the criteria) | you | 3-6 criteria for this request. Parallel branch only; candidates never see them. |
+
+The first three change only through the user. The 의도 sentence goes verbatim into every instruction you give another agent: candidates, the judge, any other child.
+
+## Align
+
+- Ask about the intent only: what result the user wants and what it is for. This is aligning, not collecting detailed requirements, and not choosing how to build.
+- What reading or running the code can answer, check yourself. Ask only what the user alone can decide.
+- While checking, write the facts file in the session scratch directory: how the existing code behaves now and where (file and symbol or line). It holds no requirements and no guesses, and naming a file is not a fact. Leave it empty only for genuinely greenfield work with no surrounding system to integrate.
+- Show what has been settled as numbered lines under three headings and ask again only about the second:
+  - 확인됨: lines the user confirmed.
+  - 아직 모호: lines that can still be read more than one way.
+  - 사람만 정할 것: choices nobody but the user can make.
+- Ask again at most twice. What the user leaves to you ("알아서 해") is left to the implementer and does not become a chosen line.
+- 확인됨 lines stay in the user's words. Do not rewrite, merge or summarize them: what a rewrite drops, the implementation drops.
+
+## Confirm the intent
+
+Restate the intent in one sentence and ask exactly:
+
+> 이 줄만 읽은 사람이 네가 생각한 결과에 도달할까?
+
+Under it add one line with the path of the facts file. Do not show its content.
+
+| Answer | What you do |
 |---|---|
-| Everything needed is explicit and the change is mechanical | Do it directly. Investigate just enough to edit safely, verify, report. No questions, no engine. |
-| A material decision is open: user-visible behavior, source of truth, owner, acceptable failure, scope | Concretize below, then do the work directly once nothing is open. |
-| The design is left open: more than one design would satisfy the request and they would fail in different places, and the requirements can be checked by commands. The amount of code does not decide this; a small change with several plausible designs qualifies | Concretize, then **propose** the engine with the reason. The user chooses; without their choice, do the work directly. |
-| The user asks for the workflow, candidates, or comparison | Concretize, then use the engine. |
+| 예 | The sentence is the 의도. |
+| 문구 고치기 | Use the user's sentence verbatim and ask again. |
+| 빠진 범위 | Restate with the missing scope and ask again. |
 
-Never infer permission to stage, commit, push, publish, deploy, or discard work.
+Do not loop more than twice. If it still does not fit, stop pushing one sentence and ask a narrower question.
 
-## Concretize
+## Fork
 
-Goal: understand the problem and its boundary. Do not choose implementation details here.
+You decide; the user is not asked, and size does not decide it.
 
-1. **Investigate first, read-only.** Project instructions, current behavior, nearby production code, owners and callers, prior decisions. Answer from evidence everything that does not need the user's judgment. Do not ask what the code or the project already answers, and do not reopen decided points.
-2. **One decision at a time.** Ask only the most fundamental unresolved question, in this order: desired user-visible behavior, source of truth, responsibility owner, acceptable failure or fallback, excluded scope, implementation detail the code cannot determine. Neutral and concrete. No batched or hypothetical questions. Offer options only when they expose a real trade-off, and then give a recommendation.
-3. **Done when** the desired result, affected actors, preserved behavior, change boundary and non-goals can be stated without an implementation proposal, and no fundamental decision is open. A decision that is still open when the config is written is not settled by guessing: it goes into the agreement as an undecided item (below), and the run cannot be approved until the user answers it.
+- More than one valid implementation shape (error handling, abstraction layer, test structure), or a change that crosses a function boundary → independent parallel candidates.
+- Otherwise → single implementation.
 
-## Using the engine
+Say in one line which branch and why, then continue. That line is a notice, not a question.
 
-The engine implements, verifies and compares; it never applies anything to the source and the main session verifies the result.
+## Single implementation
 
-- Write the config only after concretization: intent, constraints, mandatory requirements, details, checks that cover the requirements, objectives, candidates, evaluator, and the `agreement` section. State what must hold, not how to build it; implementation method belongs to the candidates.
-- Carry the concretization into `spec.core`. The user's answers go to `decisions` as `{question, answer}` verbatim, never paraphrased. What you verified about the current code goes to `facts` as `{statement, evidence: ["file:line"]}`. What nobody confirmed goes to `assumptions`, not to constraints. Non-goals are constraints ("does not ..."); behavior to preserve is a requirement with a check. These are frozen with the core and stay in the config file as the full specification; the user reads the agreement page, not this listing.
-- Write `agreement` as the page the user approves: what they asked for in their own words, what you left out, what you still need answered, what you filled in, what they get and how it is checked. The fields and the writing rules are in [agreement.md](agreement.md); read it before writing the section. The engine renders the page from it in a fixed format and computes the numbers, counts and run facts itself.
-- Call `bias_workflow` with `action: run`. Approval happens in the chat, in two calls. The first call launches nothing and returns the agreement page: show it to the user exactly as returned, as markdown, not in a code fence, not shortened or reworded, and wait for their reply. While an item is undecided (`dropped` or `questions`), the page says so and no approval token is returned. An answer or a correction is not approval: edit the config, the spec and the agreement together (an answered question becomes a `decided` row and, where it changes what must hold, a requirement or constraint), and call `run` without approval again. Call `run` with `approval: <token>` only when the page was ready and the reply explicitly approves (an edited config invalidates the token). Use `validate` to see the page and the config problems without asking for approval.
-- When the summary arrives, verify every item in `summary.mainToVerify` yourself before reporting. Report the verdict as the engine recorded it; a failed or unknown run is reported as such, not rerun to look better.
-- Do not start a new run for the same task without the user; runs cost model calls for every candidate and the evaluator.
+You are the implementer. Work from the 의도, the 요청 원문, the chosen lines and the facts file, then verify as below.
+
+## Independent parallel candidates
+
+Before any candidate runs:
+
+1. Write the 평가 기준 to a file: 3-6 concrete, gradeable criteria for what success means on this request. Candidates cannot see them, so they add no requirement that is not in the message.
+2. Choose the executors: at least two candidates and one judge. The defaults:
+
+   | Role | Model |
+   |---|---|
+   | Candidate 1 | `cpa-claude/claude-opus-5-6` |
+   | Candidate 2 | `opengateway/deepseek/deepseek-v4.1-flash-eco` |
+   | Judge | `opengateway/deepseek/deepseek-v4.1-flash-eco` |
+
+   The judge must be from another family than the main session's model, because the main session makes the final pick. It may be the same model as a candidate. When the main session itself runs on the judge's family, use a judge from another family.
+3. Give each candidate its own work location. Use a git worktree when the repository is a clean git repository (pi-subagents `worktree: true`). Otherwise use `arena-<name>/candidate-<n>/` in the session scratch directory, with the target folder copied in when existing code is being changed.
+4. Put the facts file at a path every candidate can read.
+
+Every candidate gets the same message. Fill only the angle-bracket slots and change nothing else; only 작업 위치 differs between candidates. With a worktree the path is not known in advance, so fill 작업 위치 with the candidate's own working directory.
+
+```
+산출물: 이 저장소에서 아래 요청을 구현한 코드 변경과 새 동작의 테스트.
+이 저장소에 대한 사용자 요청:
+<요청 원문 그대로>
+의도:
+<의도 확인에서 사용자가 맞다고 한 한 문장 그대로>
+사용자가 고른 내용:
+- <사용자가 확인한 줄 그대로>
+확인된 사실: <사실 파일 경로>
+작업 위치: <이 후보 전용 폴더>
+작업 위치에 산출물을 만들고, 고려한 다른 방안과 버린 이유를 적은 짧은 rationale을 <작업 위치>/rationale.md에 남겨.
+---
+실행 환경:
+- 물어볼 사람이 없다. 스스로 정하고 끝까지 구현해.
+- 작업 위치 안에서만 써.
+- 커밋하지 말고 git add -A로 스테이지만 해.
+```
+
+A candidate that produces no result is dropped and the fact is noted. It is not run again.
+
+### Running them through pi-subagents
+
+Candidates and the judge run through the pi-subagents `subagent` tool. Running them is part of this skill, so do not ask the user whether to delegate. Write no other run code. For the exact fields read the pi-subagents skill and `subagent({ action: "guide", topic: "workflows" })`. What the run has to satisfy:
+
+- One top-level `subagent` call with `async: true` and a workflow script written for this run into the scratch directory. Check it first with `action: "validate"`. After launching, return control; do not poll.
+- Candidates are writer children launched together, each in its own work location, arranged so that one failing does not stop the others.
+- The judge is a read-only child, started after the candidates settle.
+- Every child names its `model` explicitly; without it the child runs on its agent's own default model. Check the ids against `subagent({ action: "models" })`. When a default is missing there, choose a replacement that keeps the judge rule and say so.
+- A child reported as finished has finished, which says nothing about whether its work is right.
+- A child the permission layer refused (`needs_authorization`) is reported to the user as it is. Do not route around it.
+
+### Judge
+
+- The judge receives only the 평가 기준, the candidate locations and the 의도 sentence.
+- It grades each criterion per candidate, gives no total score, and says which checks it could not make.
+- Its recommendation is not final. A read-only judge cannot run anything, so running is yours.
+- If no judge can run, pick alone and say so.
+
+### Compare, pick, graft
+
+- Read every candidate in full yourself, rationale included.
+- Compare per criterion and pick one candidate as the base. Fold in one or two strengths from the others by hand. Never average candidates.
+- Record why the base was picked, where each graft came from, and why the others were rejected.
+
+## Verify
+
+Both branches end here.
+
+- Run the result on the surface the request is about: the tests, and the actual behaviour.
+- The maker's word is not a pass. A check that was not run, was inconclusive, or ran on another surface is not a pass; say so.
+- A graft changes the result, so verify again after grafting.
+- A pass ends the work. There is no further round after a pass.
+
+## Run again
+
+Run again when the candidates diverge widely or verification finds a problem. Wide divergence means the request was under-specified, so reframe and re-run instead of averaging. A verification problem means either the frame was wrong (reframe and re-run) or a candidate had the answer and the graft missed it (go back to grafting).
+
+| What | On a re-run |
+|---|---|
+| 요청 원문, 의도, chosen lines | Unchanged. To change one, ask the user. |
+| The facts file | You add what the last round revealed. |
+| The criteria | You may change them. |
+| The executors (count, models) | You may change them. |
+
+- When the cause is a fact the code can show, add it to the facts file and re-run.
+- When the cause is a choice only the user can make, ask, and add the answer verbatim as a new chosen line.
+- Add no new slot to the message.
+- There is no cap on rounds. A plateau is not a stop: change the approach and continue. A real dead end is reported instead of repeated. Never lower the requirement to call it done.
+
+## After implementation starts
+
+| Situation | What you do |
+|---|---|
+| Reversible work | Do it without asking. |
+| An irreversible write: force-push to a shared branch, a deploy, data deletion, a message to a customer | Always pause and ask first. |
+| Something running the code can answer | Find out; do not ask. |
+| A choice only the user can make | Ask. |
+| A real dead end | Tell the user. |
+
+## Report
+
+Lead with the result. Then: which branch ran, why the base was picked and where the grafts came from, what verification ran and what it showed, which candidates were dropped, and what was not checked.

@@ -1,26 +1,22 @@
 {
-  "name": "bias-workflow-v2",
+  "name": "bias-workflow",
   "version": "0.1.0",
   "private": true,
+  "description": "A method for coding requests (intent alignment, single or independent parallel implementation, verification) as a Pi skill, plus a context policy extension.",
   "type": "module",
-  "description": "Intent-bound evolving specifications, parallel implementations, evidence-gated adoption, and brief-style context compaction for Pi",
-  "keywords": ["pi-package", "pi", "extension", "workflow", "context"],
-  "files": ["extensions", "skills", "src", "README.md"],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.mjs",
+    "typecheck": "tsc -p tsconfig.json"
+  },
   "pi": {
     "extensions": ["./extensions/index.ts"],
     "skills": ["./skills"]
   },
-  "engines": {
-    "node": ">=22.19.0"
-  },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=1.6.0",
-    "@earendil-works/pi-ai": ">=1.6.0"
-  },
-  "scripts": {
-    "test": "node --test --test-concurrency=1 test/*.test.mjs",
-    "demo": "node src/cli.mjs demo",
-    "typecheck": "tsc -p tsconfig.json",
-    "check": "node --check src/cli.mjs && node --check src/workflow.mjs && node --check src/pi-driver.mjs && node --check src/asks.mjs && node --check src/agreement.mjs"
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
   }
 }

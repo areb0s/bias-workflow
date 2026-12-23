@@ -1,6 +1,6 @@
 // Context policy for the main session: compaction as a brief for the next work, not a summary of the past.
 //
-// Grounding (see docs/research): NVIDIA "You don't need long context" (arXiv 2611.05306) found the most
+// Grounding: NVIDIA "You don't need long context" (arXiv 2611.05306) found the most
 // accuracy-preserving compactions are not narratives of the execution history but briefs for further
 // execution: (1) the task verbatim, (2) current occupation, intentions and next steps, (3) the artifacts
 // relevant to future work, including a decomposed plan and the completion requirements. Pi's default

@@ -13,8 +13,7 @@
     "types": ["node"],
     "baseUrl": ".",
     "paths": {
-      "@earendil-works/*": ["C:/Users/lent1/.pi/agent/install/releases/1.10.0/node_modules/@earendil-works/*"],
-      "typebox": ["C:/Users/lent1/.pi/agent/install/releases/1.10.0/node_modules/typebox"]
+      "@earendil-works/*": ["C:/Users/lent1/.pi/agent/install/releases/1.10.0/node_modules/@earendil-works/*"]
     },
     "typeRoots": ["C:/Users/lent1/.pi/agent/install/releases/1.10.0/node_modules/@types"]
   },

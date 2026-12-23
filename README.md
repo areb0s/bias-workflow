@@ -1,183 +1,49 @@
-# Bias Workflow
+# bias-workflow
 
-**의도 중심의 발전 가능한 명세 → 실제 병렬 구현 → 독립 검증·성능 비교 → 선택적 통합 → 재검증·채택**을 수행하는 독립 Node.js 워크플로다.
+A pi package with two parts.
 
-기존 workflow 코드·구조를 재사용하지 않았다. 기존 Pi 설정이나 비활성 확장을 변경·재활성화하지 않는다. 외부 npm 의존성 없이 Node **22.19 이상**에서 실행한다.
+- **The method** is a skill: `skills/bias-workflow/SKILL.md`. Every coding request goes through intent alignment, intent confirmation, a fork between a single implementation and independent parallel candidates, and verification. Candidates and their judge run through the pi-subagents `subagent` tool; this package ships no run code for them.
+- **The context policy** is the extension: `extensions/index.ts` with `src/context/`. It replaces Pi's accumulating compaction summary with a brief for the next unit of work. The extension registers no tool and no command.
 
-## 빠른 확인
+## Contents
 
-```bash
-cd bias-workflow
-npm test
-npm run check
-npm run demo
-```
-
-데모는 실제로 서로 다른 두 Node 프로세스를 동시에 실행하여 별도 작업 사본을 수정한다. **모델 대신 결정적 구현 드라이버를 사용하므로 LLM의 설계 능력·품질이나 실제 제품의 속도 향상을 입증하지 않는다.** 비용이 드는 모델 호출은 없다.
-
-데모 작업은 입력을 변경하지 않으면서 정수의 중복을 제거하고 최초 등장 순서를 유지하는 함수다. 호스트의 Proxy가 배열 접근 횟수를 측정한다. 이 값은 **알고리즘 작업량 지표**이며 지연시간·처리량이 아니다.
-
-실행 증거는 새 임시 디렉터리에 보존된다. `TMPDIR`가 있으면 그 위치를 사용한다. 출력 위치를 직접 지정할 수도 있다.
-
-```bash
-node src/cli.mjs demo --output /existing/parent/new-run
-```
-
-`new-run`은 아직 없어야 하며 부모는 존재해야 한다. 기존 디렉터리를 재사용하거나 지우지 않는다.
-
-## 워크플로
-
-```text
-명세 vN + 고정 검사·성능 정책
-  ├─ 후보 A: 독립 작업 사본 / 별도 프로세스 / 자율 설계·구현
-  └─ 후보 B: 독립 작업 사본 / 별도 프로세스 / 자율 설계·구현
-                     ↓ 모든 시작된 프로세스 종료 확인
-현재 기준선·최초 기준선·후보별 공통 검사 및 독립 평가
-                     ↓
-필수 조건 PASS + 개선 최소폭 + 허용 퇴행 한도 → 기준 후보 선택
-                     ↓ 선택적 통합 드라이버가 있는 경우
-다른 PASS 후보의 변경 중 유익한 것만 통합
-                     ↓
-통합본을 다시 검사·평가 → 기준 후보보다 낫지 않으면 폐기 대신 미채택 보존
-                     ↓
-채택 사본 + 명세/코드 digest + 평가 근거 기록
-                     ↓ 다음 라운드가 남고 진화 드라이버가 있는 경우
-상세 명세 개선 제안 → 독립 명세 검토 → 명세 vN+1
-```
-
-- 후보 생성은 병렬이다. 성능 측정은 후보 구현이 끝난 뒤 **직렬**로 하여 후보 간 CPU 경쟁을 줄인다.
-- 최초 기준선도 현재 명세로 재평가한다. 직전 결과만 비교하여 작은 퇴행이 누적되는 것을 막는 기준선이다.
-- 더 나은 결과가 없으면 기존 사본을 유지한다. 변경이나 병합을 강제하지 않는다.
-- `pass / fail / unknown`을 구분한다. 근거 누락·버전 불일치·실행 실패를 PASS로 바꾸지 않는다.
-- **채택은 run 디렉터리 안의 결과 선택**이다. 사용자의 원본에 덮어쓰기, Git merge/commit/push, 배포를 하지 않는다.
-
-## 실제 Pi 모델 연결
-
-`examples/pi-workflow.json`은 로컬 데모 작업을 Pi 모델들로 실행하는 **편집용 템플릿**이다.
-
-1. `REPLACE_...` 모델 값을 실제 사용할 `provider/model[:thinking]`으로 교체한다.
-2. `V2_PI_CLI`에 설치된 Pi의 CLI JavaScript 파일 절대 경로를 지정한다.
-3. `checks`, `verifierFiles`, 실행 명령과 예산을 직접 확인한다.
-4. 새로운 출력 위치로 실행한다.
-
-```bash
-export V2_PI_CLI="/absolute/path/to/pi-coding-agent/dist/bundle/cli.js"
-node src/cli.mjs validate --config examples/pi-workflow.json
-node src/cli.mjs run --config examples/pi-workflow.json --output /existing/parent/new-model-run
-```
-
-PowerShell에서는 `$env:V2_PI_CLI = 'C:\...\dist\bundle\cli.js'`로 설정한다.
-
-**`validate`는 구조 검사만 한다.** 모델 이름의 유효성·인증·명령의 안전성·평가 기준의 타당성을 인증하지 않는다. `run`은 설정한 명령을 실행하고 모델 사용 비용이 발생할 수 있다. 선택한 코드·명세와 모델이 읽은 내용은 설정된 모델 공급자에게 전송될 수 있다.
-
-### Pi 어댑터의 동작
-
-- Pi 1.5.0의 JSON 이벤트 계약을 기준으로 작성했다.
-- 역할별 새 프로세스·새 세션을 사용한다. 다른 후보의 구현자 대화나 자기평가 보고서를 평가자에게 전달하지 않는다.
-- 구현·통합자는 기본 파일/셸 도구, 평가자는 읽기 도구만 선택한다. 명세 제안·검토는 도구 없이 전달된 자료로 수행한다.
-- 중첩 에이전트·MCP 도구는 활성화하지 않는다. 후보는 자신의 세션 안에서 설계·작업 분해를 한다.
-- 권한 확장을 끄지 않고, 자동 승인·새 인증 프로필·대체 실행기로 우회하지 않는다.
-- `agent_end`나 프로세스 exit 0만으로 성공 처리하지 않는다. `agent_settled`와 완전한 최종 응답을 확인한다.
-- 권한 거절·승인 필요·확장 오류·불완전한 JSON·timeout은 차단 사유다. 자동 재시도나 CLI fallback이 없다.
-
-**현재 검증 범위:** 로컬 프로세스 종단간 테스트 및 Pi 이벤트 파서/실행 인자 테스트. 초기 검증은 **49개 테스트 통과**이며 [검증 기록](docs/validation.md)에 증거와 한계를 남겼다. 실제 유료 Pi 모델 세션의 종단간 실행은 아직 검증하지 않았다.
-
-`maxOutputBytes`는 바깥 드라이버의 stdout/stderr 한도다. Pi 어댑터가 별도로 수집하는 내부 JSON 이벤트는 32 MiB 한도를 가지며, 전체 run 디스크 사용량의 hard cap은 아니다.
-
-## 설정의 핵심
-
-전체 실행 예: [`examples/local-demo/workflow.json`](examples/local-demo/workflow.json)
-
-| 설정 | 의미 |
+| Path | What it is |
 |---|---|
-| `source`, `files` | 원본 디렉터리와 복사할 파일/하위 디렉터리의 명시적 허용 목록 |
-| `spec.core` | 의도, 필수 요구, 제약. 자동 진화에서 변경 불가 |
-| `spec.core.decisions`, `facts`, `assumptions` | 선택. 구체화 기록: 사용자 답변 원문(`{question, answer}`), 확인된 현재 동작(`{statement, evidence: ["file:line"]}`), 비구속 가정. 코어와 함께 동결·승인되고 후보·평가자에게 그대로 전달된다. 가정에서 벗어났다는 이유로 요구가 실패하지 않는다 |
-| `spec.details` | 코어 안에서 발전시킬 상세 요구. ID와 설명의 목록 |
-| `checks` | 호스트가 실행하는 신뢰된 검사 명령, 요구 매핑, 측정값, 검사 파일 pin |
-| `objectives` | 우선순위 순 성능 지표·단위·최소 개선폭·최대 허용 퇴행 |
-| `candidates` | 독립 구현 드라이버 2–16개 |
-| `evaluator` | 새 프로세스로 실행되는 결과 평가 드라이버 |
-| `integrator` | 선택 사항. 기준 후보와 다른 PASS 후보를 받아 선택적으로 통합 |
-| `evolver`, `specReviewer` | 둘을 함께 설정하면 다음 라운드용 상세 명세 제안·독립 검토 |
-| `budget` | 라운드, 후보 동시성, 작업 timeout, 출력량, 측정 반복, 사본 크기 한도 |
-| `agreement` | 선택. 실행 전에 사용자가 읽고 승인하는 합의서의 내용: 사용자가 정한 것(사용자 말 원문), 요청했는데 빠진 것, 답이 필요한 것, 메인이 채운 기본값, 얻는 것과 확인 방법, 안 하는 것, 고른 방법과 버린 방법, 작업량·위험. `spec` 밖에 있어 후보·평가자에게 전달되지 않고 명세 digest에 들어가지 않는다. 필드와 작성 규칙은 [`skills/bias-workflow/agreement.md`](skills/bias-workflow/agreement.md), 검사와 렌더링은 `src/agreement.mjs` |
+| `skills/bias-workflow/SKILL.md` | The method |
+| `extensions/index.ts` | Wiring of the context policy into the session |
+| `src/context/brief.mjs` | The brief prompt, its validation, the config defaults |
+| `src/context/policy.mjs` | Config lookup, budget and trigger state |
+| `src/context/hook.mjs` | Builds the brief request for a compaction and decides whether to accept the answer |
+| `test/context-brief.test.mjs` | Tests of the context modules |
 
-#### 작업 timeout (`budget.jobTimeoutMs`, `budget.jobIdleTimeoutMs`)
+## Install
 
-| 키 | 의미 |
-|---|---|
-| `jobTimeoutMs` | 필수. 작업(드라이버 프로세스) 하나의 전체 한도(ms). 엔진이 이 시간이 지나면 프로세스 트리를 강제 종료한다. 모든 드라이버 요청에 `jobTimeoutMs`로 전달되며, Pi 어댑터는 jobTimeoutMs에서 max(10%, min(5초, 50%))를 뺀 시점(항상 50% 이상 100% 미만)에 먼저 Pi를 종료하고 `{"status":"blocked","code":"job_timeout"}`를 돌려준다. 예시 설정(`examples/pi-workflow.json`)은 3600000(1시간)이다 |
-| `jobIdleTimeoutMs` | 선택. 기본 600000(10분), 허용 범위 10..3600000의 정수. Pi stdout에 완전한 JSON 이벤트 줄이 이 시간 동안 없으면 유휴로 본다. 모든 드라이버 요청에 `jobIdleTimeoutMs`로 그대로 전달되며, 실제 유휴 한도는 어댑터의 전체 한도로 상한이 걸린다(`jobTimeoutMs` 기반). `agent_settled` 전에 유휴가 되면 `idle_timeout`으로 차단되고, `agent_settled` 이후의 유휴는 정상 완료로 처리한다(받은 이벤트로 응답을 만든다) |
+Register the folder by path under `packages` in the pi settings (`~/.pi/agent/settings.json`), then `/reload`. pi-subagents has to be installed for the parallel branch of the skill.
 
-구현 작업이 `invalid_reply`, `provider_error`, `idle_timeout`, `job_timeout`(`RESUBMITTABLE_CODES`)으로 끝나면 엔진은 그 후보에 대해 한 번만 이어서 실행한다. 실패한 작업이 Pi 세션 파일을 남겼으면 `continueFrom`으로 그 세션을 `--fork`해 이어 가고, 없으면 기존처럼 `retry`만 붙인 새 실행이다. 두 번째 실패는 후보를 차단한다. 실행 중 Pi 어댑터는 `<artifacts>/progress.json`에 진행 상태(역할, 후보, 경과, 최근 도구·텍스트, 유휴 시간)를 초당 최대 한 번 덮어쓰고, Pi 확장은 이를 2초마다 읽어 위젯과 상태 줄로 보여 준다.
+## Context config
 
-모든 명령은 **argv 배열**이며 셸 문자열로 해석하지 않는다. 인자의 `{configDir}`, `{workspace}`, `{artifacts}`만 경로로 치환한다. 자격 증명을 인자나 설정에 넣지 않는다.
+Looked up in this order: `<project>/.pi/bias-workflow.json`, then `~/.pi/agent/bias-workflow.json`, then the defaults. The settings sit under the key `context`.
 
-원본을 쓰기 대상으로 주지 않는다. 검사 코드·fixture와 실행 설정은 원본 밖에 두고, `verifierFiles`에 검사에 중요한 코드·fixture를 모두 포함한다. 검사에서 import하는 의존 파일도 명시적으로 pin해야 한다.
+| Key | Default | Meaning |
+|---|---|---|
+| `budgetTokens` | 24000 | How much the context may grow beyond the measured baseline before it is compacted |
+| `modelOverrides` | `{}` | An object keyed by `provider/modelId`; each entry may set its own `budgetTokens` |
 
-### 성능 정책
-
-`objectives`는 합산 점수가 아니라 **우선순위 순 비교**다.
-
-1. 모든 필수 검사와 독립 평가가 PASS여야 한다.
-2. 모든 지표가 현재 기준선 및 최초 기준선의 허용 퇴행 범위 안이어야 한다.
-3. 우선순위 순으로 의미 있는 개선/퇴행을 찾아 비교한다.
-4. 기준선이 요구를 위반하는 FAIL이면 요구를 만족하는 후보가 우선하되 성능 한도는 유지한다.
-5. 동등한 후보는 설정 순서로 결정한다. 이것은 품질 우열 주장이 아니다.
-
-`minImprovement`와 `maxRegression`은 **해당 지표 단위의 절대값**이다. 반복 측정의 원자료와 중앙값을 함께 보존한다. 통계적 유의성·환경 잡음 제거를 자동 보장하지 않으므로 실제 지연시간/처리량을 사용할 때 반복 수와 허용폭을 사전에 정해야 한다.
-
-## Pi 세션에서의 사용
-
-메인 세션의 흐름은 **구체화 → 설정 작성 → 합의 확인 → 분리 실행 → 결과 검증**이다. 엔진은 구현·검증·비교만 맡고, 의도 파악과 명세는 메인이 사용자와 함께 한다.
-
-진입은 두 층으로 나뉜다. 스킬 [`skills/bias-workflow/SKILL.md`](skills/bias-workflow/SKILL.md)은 코딩 요청에 자동으로 붙어 요청을 라우팅한다: 완전히 명시된 기계적 수정은 바로 수행, 열린 결정이 있으면 구체화 후 직접 수행, 한 번의 시도로 잘못된 형태가 굳을 수 있고 요구를 명령으로 검사할 수 있는 과제면 엔진 사용을 **제안**한다. 엔진은 사용자가 고르거나 직접 요청할 때만 돈다. 다른 하네스들과 같은 분리다. 가벼운 판단은 자동, 비싼 경로는 명시적.
-
-1. **구체화(읽기 전용).** 프로젝트 지침, 현재 동작, 주변 코드, 소유자·호출자, 이전 결정을 먼저 조사해 사용자 판단이 필요 없는 질문은 증거로 답한다. 남은 결정은 가장 근본적인 것부터 **한 번에 하나씩** 사용자와 해결한다: 원하는 사용자 가시 동작, 진실의 원천, 책임 소유자, 허용되는 실패·생략·대체, 제외 범위. 묶음 질문·가정 질문은 하지 않고, 실제 트레이드오프가 있을 때만 선택지를 준다.
-2. **설정 작성.** 근본적인 결정이 남지 않았을 때 설정 JSON(의도·제약·필수 요구·상세·검사·목표·후보·평가자·합의서 `agreement`)을 쓴다. 그때까지 정하지 못한 것은 메인이 추측으로 메우지 않고 합의서에 미정 항목(`dropped`, `questions`)으로 적는다. 구체화의 결과는 코어에 기록한다: 사용자 답변은 `decisions`에 원문으로, 조사로 확인한 현재 동작은 `facts`에 `file:line` 근거와 함께, 확인받지 못한 가정은 `assumptions`에. 비목표는 제약으로, 보존할 동작은 검사가 붙은 요구로 쓴다. 구현 방법은 후보 모델에게 맡기고 명세에 지시하지 않는다.
-3. **합의 확인.** 승인은 채팅에서 받는다(승인 대화상자 없음). 사용자가 읽는 것은 설정의 `agreement`를 고정 양식으로 렌더링한 합의서다. 명세 전체(제약·필수 요구·상세·검사·목표·예산)는 설정 파일에 남고, 합의서는 그 경로와 개수만 적는다. 대신 모든 필수 요구는 합의서의 어느 행에든 `covers`로 연결되어야 하고(안 그러면 설정이 `invalid_agreement`로 거부된다), 번호·개수·실행 조건은 코드가 설정에서 계산한다. 사용자의 승인 답장이 곧 명세 승인이다. `bias_workflow` 도구는 두 번 부른다: 첫 `run`은 실행하지 않고 합의서와 승인 토큰(설정 파일 바이트+출력 디렉터리의 해시; `agreement`도 그 안에 있다)을 돌려주고, 모델은 합의서를 고치거나 줄이지 않고 그대로 대화에 보인다. 미정 항목이 있으면 합의서 맨 위에 그 번호가 뜨고 토큰이 나오지 않는다: 사용자의 답을 설정(명세와 합의서)에 반영해 다시 `run`을 부른다. 사용자가 명시적으로 승인한 뒤에만 `approval: <토큰>`으로 다시 부른다. `agreement`가 없는 설정은 거부하지 않고 명세 전체를 나열해 보여 준다. 확장은 합의서 표시 뒤에 사용자 메시지가 있는지, 설정이 그 뒤 바뀌지 않았는지, 토큰이 이미 쓰이지 않았는지 확인하고, 실행 결과와 `launched` 항목에 그 답장을 인용한다(`src/approval.mjs`). 답장이 승인인지는 모델이 판단한다: 코드가 보장하는 것은 사용자 답장이 있었다는 것까지다. `/bias-workflow run <config.json>`은 합의서를 대화에 올리고, `--yes`를 붙이면 바로 실행한다(미정 항목이 있으면 실행하지 않는다).
-4. **분리 실행과 검증.** 엔진은 별도 프로세스로 돌고 완료 시 `summary.json`이 세션에 전달된다. 메인은 `mainToVerify`의 항목을 직접 확인한 뒤 보고한다. 원본에는 아무것도 적용되지 않는다.
-
-## Pi 확장
-
-`extensions/index.ts`가 `pi.extensions`로 선언되어 있고 전역 패키지로 등록되어 있다. 역할 둘: (1) compaction을 "다음 작업의 브리프"로 대체(`src/context/`, 절대 예산 기본 24K—compaction 직후 기준점(접두부+브리프; 첫 응답의 제공자 실측 프롬프트 크기에서 사용자 메시지 추정치를 뺀 값) 대비 **증가분**에 적용. 고정 접두부는 세지 않고 추정도 안 함; compaction 직후 크기도 추정하지 않고 첫 실측 전까지는 어떤 판단에도 쓰지 않음. 모델 전환·재시작 때는 그때까지의 증가분을 이월해 새 기준점을 재측정. 브리프의 작성자는 작업한 모델 자신이다: 세션 모델이 같은 시스템 프롬프트·도구·대화 위에 인계 지시를 마지막 사용자 메시지로 받아 다음 턴으로 브리프를 쓴다(논문의 하네스와 같은 구조; 직렬화한 대화를 별도 호출로 넘기지 않고, 별도 작성 모델 설정도 없다). 새 컨텍스트는 브리프만이다: Pi가 자름점 뒤에 남기려던 최근 메시지(Pi 설정 `compaction.keepRecentTokens`, 이 패키지 설정 아님)와 확장이 주입한 custom 메시지(bias-memory 회상 등)도 작성 모델이 보는 대화에 넣고 compaction은 앞선 항목을 하나도 남기지 않는다. 리셋 뒤에도 남는 것(파일, 런 디렉터리, bias-memory 기억)을 지시문이 알려주고, 대화에 회상된 기억 id는 Pointers 절의 대상이다. 예산이 유일한 트리거이고 턴마다 검사한다: 요청 도중(도구 결과 뒤, 다음 모델 호출 전)에 넘으면 `turn_end`에서 브리프를 써서 compaction 항목으로 돌려주고 작업은 그 브리프에서 이어진다. 요청 끝에 넘으면 Pi compaction을 시작해 브리프를 공급한다. 런 완료는 compaction을 일으키지 않는다: 결과를 판단하는 순간에 명세를 만든 대화가 필요하고, 결과가 컨텍스트를 불리면 예산이 잡는다. 브리프에는 길이 제한이 없다: 출력 한도는 모델 자체 한도(창에 남은 공간이 더 작으면 그만큼)이고, 수락 검사는 절 여섯 개의 존재와 순서만 본다. 모델별 덮어쓰기; 브리프를 얻지 못하면 compaction을 취소하고 실패로 둔다. 컨텍스트가 모델 창을 넘친 경우(overflow)를 포함해 어떤 경우에도 Pi 기본 요약으로 넘어가지 않고, 예산 검사가 다음 턴 뒤에 다시 시도한다. 예산은 모델 창 크기로 줄이지 않는다), (2) 사용자는 `/bias-workflow run <config.json> [--output <dir>] [--yes]`, 모델은 `bias_workflow` 도구(`action: run|validate|status`)로 합의서를 대화에 보여 사용자 승인 답장을 받은 후(첫 `run`은 합의서와 토큰만 반환, 둘째 `run`이 `approval` 토큰으로 실행; 위 3단계) 엔진을 분리 실행하고 완료 시 `summary.json`을 세션에 전달. 메인은 대화에서 설정 JSON을 쓰고 도구를 부른다. 설정은 `<project>/.pi/bias-workflow.json` → `~/.pi/agent/bias-workflow.json`의 `context` 키(`budgetTokens`, `modelOverrides{"provider/id":{budgetTokens}}`). 켜고 끄는 스위치는 패키지 등록 여부 하나다. 단독 확인은 별도 세션에서 `pi -e bias-workflow/extensions/index.ts`. 측정 근거는 `../v2/experiments/context-brief/results.md`.
-
-## 증거와 메인 컨텍스트
-
-```text
-run/
-  run.json                   실행 설정 digest, 검사 pin, 예산
-  config.json                실행 당시 설정 사본
-  inputs/                    pin된 설정·검사 코드·fixture 원본
-  specs/                     버전·부모 digest가 있는 명세
-  origin/                    최초 기준선 사본
-  round-N/                   후보·봉인 사본·통합본·라운드 결과
-  evaluations/eNNNN/         익명화된 평가 사본, 검사 원자료, 판정, verification.json(전사 재생·hygiene), replay-workspace/
-  jobs/NNNN/                 요청·stdout/stderr·프로세스·응답·종료 상태
-  accepted-N/                채택된 사본
-  adoption-N.json            명세/코드/평가의 연결
-  events.jsonl               순서 번호가 있는 fsync 이벤트 장부
-  result.json                상세 결과·실패·미확인·측정
-  summary.json               최대 16 KiB의 전달 요약
+```json
+{
+  "context": {
+    "budgetTokens": 24000,
+    "modelOverrides": {
+      "provider/modelId": { "budgetTokens": 48000 }
+    }
+  }
+}
 ```
 
-`summary.json`의 `mainToVerify`는 선택된 결과에 대해 평가자가 확정하지 못한 요구(unknown), `certain`이 아닌 관측(`file:line`과 severity), 검증 층 경고를 모은 목록이다. 맨 앞에는 구현 중 권한 시스템이 거부한 도구 호출(`permission-block`, 선택 여부와 무관하게 모든 후보, 최대 4건)이 온다. 메인 세션은 이 목록을 직접 실행·확인한다(하네스는 필터일 뿐 최종 판단을 대신하지 않는다). 검증 층 설정은 `verification` 키(프로토콜 문서 3a).
+There is no `enabled` flag: turning the package on or off is the only switch. Config problems are shown as a warning when a session starts.
 
-메인 세션에는 우선 `summary.json`만 전달하고 필요한 근거만 추가 조회한다. 요약에서 잘린 내용은 개수와 `truncated` 표시를 남긴다. **요약 크기 제한이 실제 모델 컨텍스트 절감 효과를 입증하지는 않는다.** 메인 컨텍스트 토큰은 미측정(null)으로 남긴다.
+## Test
 
-Pi 사용량은 `message_end`의 공급자 보고 값이며 compaction·다른 세션의 비용을 포함하지 않는다. 일반 드라이버 사용량이 없으면 0이 아니라 null이다. 시간/출력/라운드 한도는 있지만 **전체 비용·토큰의 실시간 hard cap은 없다.**
-
-## 안전 경계와 현재 범위
-
-- 작업 사본과 프로세스 분리는 **보안 샌드박스가 아니다**. 드라이버·검사·후보 코드가 같은 OS 계정 권한으로 실행된다. 비신뢰 코드에는 컨테이너/VM 등 별도 실행 경계가 필요하다.
-- 기본 읽기 도구만 주는 것과 OS 파일 접근을 강제하는 것은 다르다. 평가 사본의 전후 digest 검사로 변경을 탐지하지만 모든 악의적 부작용을 막지는 않는다.
-- 링크/junction, `.git`, `.pi`, `.agents`, `.claude`, `AGENTS.md`/`AGENTS.override.md`/`CLAUDE.md`, `.env*`, 일부 자격 증명 파일, `node_modules`는 사본에 허용하지 않는다. 후보가 만든 제어 파일이 평가자의 시스템 지시로 자동 로드되는 것을 피하기 위해서다. 필요한 프로젝트 규칙은 운영자가 core 제약에 옮겨야 한다. 이것이 모든 비밀 파일을 탐지한다는 뜻은 아니다. 허용 목록을 검토해야 한다.
-- 최초 버전은 측정 가능한 기준선·명시적 소스 목록·준비된 외부 검사 환경을 필요로 한다. 빈 프로젝트에서의 초기 명세/코드 생성은 아직 제공하지 않는다. 의존성 설치·빌드 환경 조성·컨테이너 생성·worktree 관리·재개/자동 복구는 제공하지 않는다. 검사/빌드는 입력 사본을 변경하지 말고 출력은 `{artifacts}` 등 별도 위치에 둬야 한다.
-- 상세 요구는 독립 평가 대상에 추가된다. 새 검사 명령·성능 정책·권한을 자동 생성하여 실행하지 않는다. 필요하면 운영자가 설정을 수정해 새 run을 시작한다.
-- 명세 진화의 의미적 적합성은 모델/드라이버 검토이며 형식 검증만으로 참을 증명하지 않는다.
-- 누적 퇴행 비교의 최초 기준선은 **같은 run의 origin**이다. 다른 run까지 이어지는 계보·재개는 아직 없다.
-- 실패 시 시작된 형제 작업을 회수한 뒤 차단 상태와 증거를 남긴다. 이전 채택 기록은 보존하지만 실패한 run 전체를 성공으로 보고하지 않는다.
-- 사용자의 원본 적용, Git 작업, 실제 모델 실행은 이번 구현의 로컬 테스트에서 수행하지 않았다.
-
-더 자세한 계약: [설계](docs/design.md) · [드라이버 프로토콜](docs/protocol.md)
+```
+node --test --test-concurrency=1 test/*.test.mjs
+```
