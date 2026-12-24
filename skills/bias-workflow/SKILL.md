@@ -109,12 +109,12 @@ A candidate that produces no result is dropped and the fact is noted. It is not 
 
 ### Running them through pi-subagents
 
-Candidates and the judge run through the pi-subagents `subagent` tool. Running them is part of this skill, so do not ask the user whether to delegate. Write no other run code. For the exact fields read the pi-subagents skill and `subagent({ action: "guide", topic: "workflows" })`. What the run has to satisfy:
+Candidates and the judge run through the pi-subagents `subagent_workflow` tool (from codemode, `tools.subagent_workflow(...)`, when it is not offered directly). Running them is part of this skill, so do not ask the user whether to delegate. Write no other run code. For the exact fields read `docs/workflows.md` and `docs/tool-reference.md` in the installed package (`~/.pi/agent/npm/node_modules/pi-subagents/`). What the run has to satisfy:
 
-- One top-level `subagent` call with `async: true` and a workflow script written for this run into the scratch directory. Check it first with `action: "validate"`. After launching, return control; do not poll.
+- One workflow script written for this run into the scratch directory, started with one `subagent_workflow({ file: "<script path>", async: true })`. Check it first with `subagent_workflow({ file: "<script path>", validate: true })`. After launching, return control; do not poll.
 - Candidates are writer children launched together, each in its own work location, arranged so that one failing does not stop the others.
 - The judge is a read-only child, started after the candidates settle.
-- Every child names its `model` explicitly; without it the child runs on its agent's own default model. Check the ids against `subagent({ action: "models" })`. When a default is missing there, choose a replacement that keeps the judge rule and say so.
+- Every child names its `model` explicitly; without it the child runs on its agent's own default model. When a default is not available, choose a replacement that keeps the judge rule and say so.
 - A child reported as finished has finished, which says nothing about whether its work is right.
 - A child the permission layer refused (`needs_authorization`) is reported to the user as it is. Do not route around it.
 

@@ -2,7 +2,7 @@
 
 A pi package with two parts.
 
-- **The method** is a skill: `skills/bias-workflow/SKILL.md`. Every coding request goes through intent alignment, intent confirmation, a fork between a single implementation and independent parallel candidates, and verification. Candidates and their judge run through the pi-subagents `subagent` tool; this package ships no run code for them.
+- **The method** is a skill: `skills/bias-workflow/SKILL.md`. Every coding request goes through intent alignment, intent confirmation, a fork between a single implementation and independent parallel candidates, and verification. Candidates and their judge run through the pi-subagents `subagent_workflow` tool; this package ships no run code for them.
 - **The context policy** is the extension: `extensions/index.ts` with `src/context/`. It replaces Pi's accumulating compaction summary with a brief for the next unit of work. The extension registers no tool and no command.
 
 ## Contents
