@@ -13,7 +13,7 @@ It exists for two reasons. The user may not have said what they mean, so the int
 
 - Change nothing in the project before the user confirms the intent.
 - After the confirmation, keep going without asking, except in the cases under "After implementation starts".
-- This text fixes what is carried and what is checked. How to build is left to whoever implements.
+- This text fixes what is carried and what is checked. How to build is left to whoever implements, within the build guidelines.
 
 ## What is carried
 
@@ -64,9 +64,33 @@ You decide; the user is not asked, and size does not decide it.
 
 Say in one line which branch and why, then continue. That line is a notice, not a question.
 
+## Build guidelines
+
+Whoever implements follows these, in both branches. They are pstack's text, verbatim.
+
+```
+# Laziness Protocol
+
+- **Consolidate decisions.** Do not repeat the same choice in several places. Put it behind one source of truth and pass the result as a simple flag.
+- **Minimize the diff.** Make the smallest change that solves the problem. Fewer lines beat "elegant" boilerplate.
+
+# Subtract Before You Add
+
+When evolving a system, remove complexity first, then build. Default to subtraction.
+
+Make simplification a continual investment. Leave the design slightly simpler and more capable behind the same or smaller surface than you found it.
+
+- Sequence removal before construction
+- Cut before you polish (get to the minimum before investing in quality)
+- Design for observed usage, not speculative edge cases
+- No speculative validators, parsers, or guards beyond what the spec demands
+- Simplify prompts (remove redundant instructions, excessive templates)
+- When a reference has no novel content, delete it rather than leaving a stub
+```
+
 ## Single implementation
 
-You are the implementer. Work from the 의도, the 요청 원문, the chosen lines and the facts file, then verify as below.
+You are the implementer. Work from the 의도, the 요청 원문, the chosen lines and the facts file, following the build guidelines, then verify as below.
 
 ## Independent parallel candidates
 
@@ -98,6 +122,8 @@ Every candidate gets the same message. Fill only the angle-bracket slots and cha
 확인된 사실: <사실 파일 경로>
 작업 위치: <이 후보 전용 폴더>
 작업 위치에 산출물을 만들고, 고려한 다른 방안과 버린 이유를 적은 짧은 rationale을 <작업 위치>/rationale.md에 남겨.
+구현 지침:
+<Build guidelines 절의 블록 안 글 그대로>
 ---
 실행 환경:
 - 물어볼 사람이 없다. 스스로 정하고 끝까지 구현해.
@@ -128,7 +154,7 @@ Candidates and the judge run through the pi-subagents `subagent_workflow` tool (
 ### Compare, pick, graft
 
 - Read every candidate in full yourself, rationale included.
-- Compare per criterion and pick one candidate as the base. Fold in one or two strengths from the others by hand. Never average candidates.
+- Compare per criterion and pick one candidate as the base. When two feel tied, prefer the cleaner boundary or smaller API. Fold in one or two strengths from the others by hand. Never average candidates.
 - Record why the base was picked, where each graft came from, and why the others were rejected.
 
 ## Verify
