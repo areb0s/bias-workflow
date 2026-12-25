@@ -10,8 +10,10 @@ Hide the criteria from the candidates. They can see neighboring folders too, so 
 
 ## Create a work location per candidate
 
+Name each one `<work>/build-<n>` in the session temp folder. `<work>` says in a few lowercase hyphenated English words what is being done, as in `translate-skill-to-english/build-1`. The run list takes its names from these folders.
+
 - In a clean git repository, create one per candidate with `git worktree add --detach <path>`. With `worktree: true` of pi-subagents the path is not known in advance, so the message cannot be filled in.
-- Otherwise use `arena-<name>/candidate-<n>/` in the session temp folder. If the work changes existing code, copy the target folder and commit the current state inside that copy, so that only what the candidate changed shows up.
+- Otherwise create a plain folder. If the work changes existing code, copy the target folder and commit the current state inside that copy, so that only what the candidate changed shows up.
 
 Check that nothing the tests need is missing, such as dependencies git ignores.
 
@@ -55,9 +57,9 @@ Default models:
 If a default model is unavailable, switch to another model and say so. Even then, the judge is of a different family from the main session.
 
 ```js
-const results = await runs.all(args.candidates.map(({ dir, model }, i) => ({
-  key: `candidate-${i + 1}`,
-  label: `Candidate ${i + 1}`,
+const results = await runs.all(args.candidates.map(({ dir, model }) => ({
+  key: dir.match(/[^\\/]+/g).at(-1),
+  label: dir.match(/[^\\/]+/g).slice(-2).join(" ").replace(/-(\d+)$/, " $1"),
   agent: "worker",
   model,
   cwd: dir,
@@ -104,14 +106,14 @@ Run again only when the candidates diverge widely or verification finds a proble
 - May change: additions to the facts file, the evaluation criteria, the number and models of candidates
 - Stays as is: the original request, the intent sentence, what the user chose, the slots of the message
 
-If they diverged over a choice only the user can make, ask, and add the answer verbatim as a new line in what the user chose. Use new work locations when running again.
+If they diverged over a choice only the user can make, ask, and add the answer verbatim as a new line in what the user chose. Use new work locations when running again, continuing the numbers.
 
 ## Handing over just one
 
 Do not use the evaluation criteria, the judge or the script above.
 
 1. Create one work location and fill in the message the same way as above. Fill in `<this candidate's own folder>` and `<work location>` yourself too.
-2. Launch it with `subagent({ agent: "worker", model, cwd: <work location>, task: <message> })`. The default model is `cpa-claude/claude-opus-5-6`; if it is unavailable, switch to another model and say so.
+2. Launch it with `subagent({ agent: "worker", label: "<work> build 1", model, cwd: <work location>, task: <message> })`. The default model is `cpa-claude/claude-opus-5-6`; if it is unavailable, switch to another model and say so.
 3. Read what changed yourself to the end and review it. The implementer's report is not evidence.
 4. Put it into the project, verify and clean up as in steps 4 to 6 of "Pick one and graft".
 

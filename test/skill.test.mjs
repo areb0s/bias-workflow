@@ -70,6 +70,23 @@ test('parallel script: candidates get one message that differs only in the folde
   assert.equal(result.judge.output, 'VERDICT');
 });
 
+test('parallel script: the run list takes its names from the work folders', async () => {
+  const dirs = ['C:/tmp/rename-work-folders/build-1', 'C:\\tmp\\rename-work-folders\\build-2\\', '/tmp/rename-work-folders/design-1'];
+  const { launched } = await runScript({}, { ...defaults, candidates: dirs.map((dir) => ({ dir, model: 'm' })) });
+  assert.deepEqual(launched.map(({ key, label }) => [key, label]), [
+    ['build-1', 'rename-work-folders build 1'],
+    ['build-2', 'rename-work-folders build 2'],
+    ['design-1', 'rename-work-folders design 1'],
+  ]);
+});
+
+test('work folders: builds and designs have their own names, a single build is labelled the same way', () => {
+  assert.match(parallel, /`<work>\/build-<n>`/);
+  assert.match(parallel, /subagent\(\{[^}]*label: "<work> build 1"/);
+  assert.match(design, /`design-<n>` instead of `build-<n>`/);
+  for (const text of [skill, parallel, design]) assert.doesNotMatch(text, /arena|candidate-/i);
+});
+
 test('design message: same inputs as the implementation message, and the same script fills it', async () => {
   const [designMessage] = fenced(design);
   const inputs = (text) => text.split('\n').slice(1, 9);

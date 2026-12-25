@@ -8,7 +8,7 @@ Write in the facts file how the systems touched by the code to change work. File
 
 ## Run the design candidates
 
-Write the criteria, create the work locations, and run the candidates and the judge as in [parallel.md](parallel.md). Only the message is different; use this one.
+Write the criteria, create the work locations, and run the candidates and the judge as in [parallel.md](parallel.md). Only two things differ: name the folders `design-<n>` instead of `build-<n>`, and use this message.
 
 ```
 Deliverable: a design sketch for implementing the request below in this repository. Write types, function signatures and module layout as code, and leave function bodies as not implemented.
