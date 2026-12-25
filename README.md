@@ -2,7 +2,7 @@
 
 A pi package with two parts.
 
-- **The method** is a skill: `skills/bias-workflow/SKILL.md`. Every coding request goes through intent alignment, intent confirmation, a fork between a single implementation and independent parallel candidates, and verification. Candidates and their judge run through the pi-subagents `subagent_workflow` tool; this package ships no run code for them.
+- **The method** is a skill: `skills/bias-workflow/SKILL.md`. The user confirms the intent before the project changes, the model settles the design first when a change crosses function boundaries, has one subagent implement it or compares independent parallel candidates, reviews the result itself, and only a result that was actually run counts as done.
 - **The context policy** is the extension: `extensions/index.ts` with `src/context/`. It replaces Pi's accumulating compaction summary with a brief for the next unit of work. The extension registers no tool and no command.
 
 ## Contents
@@ -10,15 +10,18 @@ A pi package with two parts.
 | Path | What it is |
 |---|---|
 | `skills/bias-workflow/SKILL.md` | The method |
+| `skills/bias-workflow/design.md` | How to compare design sketches before implementing; read only when a change crosses function boundaries or moves ownership |
+| `skills/bias-workflow/parallel.md` | How to hand the implementation to one subagent, or run and compare parallel candidates |
 | `extensions/index.ts` | Wiring of the context policy into the session |
 | `src/context/brief.mjs` | The brief prompt, its validation, the config defaults |
 | `src/context/policy.mjs` | Config lookup, budget and trigger state |
 | `src/context/hook.mjs` | Builds the brief request for a compaction and decides whether to accept the answer |
 | `test/context-brief.test.mjs` | Tests of the context modules |
+| `test/skill.test.mjs` | Tests of the skill: its fixed texts and the script for parallel candidates |
 
 ## Install
 
-Register the folder by path under `packages` in the pi settings (`~/.pi/agent/settings.json`), then `/reload`. pi-subagents has to be installed for the parallel branch of the skill.
+Register the folder by path under `packages` in the pi settings (`~/.pi/agent/settings.json`), then `/reload`. pi-subagents has to be installed: the skill hands every implementation to subagents.
 
 ## Context config
 

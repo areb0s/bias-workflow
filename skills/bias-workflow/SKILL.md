@@ -1,72 +1,56 @@
 ---
 name: bias-workflow
-description: The way every coding request is handled, however small - any request to add, change, fix or refactor code. Before any file change, align the user's intent with questions and wait for the user to confirm it as one sentence. Then decide alone between a single implementation and independent parallel candidates run through pi-subagents (same message to every candidate, criteria written first and kept from them, a read-only judge from another model family than the main session, one base with hand grafts), and verify the result by running it. Never skipped and never offered as an option.
+description: 모든 코드 요청(새 기능, 수정, 버그, 리팩터링, 설정)에 크기와 상관없이 쓰는 작업 방법. 사용자의 의도를 먼저 확인받고, 단일 구현이나 독립 병렬 후보로 만들고, 직접 돌려 본 결과로 판정한다. 프로젝트를 바꾸기 전에 읽는다.
 ---
 
 # bias-workflow
 
-Every coding request takes the same path:
+모델은 일을 잘하지만 세 가지에 약하다. 모르는 것을 그럴듯한 추측으로 채우고, 한 번 나온 출력을 유일한 답으로 여기고, 자기 결과를 좋게 본다. 이 문서는 그 셋을 막는 틀만 정한다. 나머지 방법과 도구는 네가 정한다.
 
-request → alignment by questions → intent confirmation → fork (single implementation / independent parallel candidates) → implementation → verification
+여기 없는 상황에서는 이 순서로 판단한다. 사용자의 의도를 지키는 것이 먼저다. 그다음은 결과의 품질이고, 비용은 마지막이다. 하면 결과가 나아진다는 근거가 없는 절차나 장치는 더하지 않는다.
 
-It exists for two reasons. The user may not have said what they mean, so the intent is aligned and confirmed before anything is built. One model output is one sample and its maker favours it, so a result counts only after it has been run, and where the shape is open, independent results are compared.
+사용자가 읽는 문장은 한 번 읽고 바로 이해되게 쓴다. 이 문서에서만 통하는 말은 사용자에게 쓰지 않는다.
 
-- Change nothing in the project before the user confirms the intent.
-- After the confirmation, keep going without asking, except in the cases under "After implementation starts".
-- This text fixes what is carried and what is checked. How to build is left to whoever implements, within the build guidelines.
+## 1. 의도는 추측하지 않고 확인받는다
 
-## What is carried
+모든 코드 요청에 적용한다. 작다고 건너뛰거나, 할지 말지를 사용자에게 묻지 않는다. **사용자가 의도를 확인하기 전에는 프로젝트를 바꾸지 않는다.**
 
-| Item | Set by | What it is |
-|---|---|---|
-| 요청 원문 (the request) | user | The user's first request, verbatim. |
-| 의도 (the intent) | user | The one sentence the user confirmed. |
-| 사용자가 고른 내용 (chosen lines) | user | The lines the user confirmed during alignment, in the user's words. |
-| 확인된 사실 (the facts file) | you | How the existing code behaves now, with locations. |
-| 평가 기준 (the criteria) | you | 3-6 criteria for this request. Parallel branch only; candidates never see them. |
+**먼저 직접 알아본다.** 코드를 읽거나 돌려서 알 수 있는 것은 묻지 않는다. 기존 코드가 지금 어떻게 동작하는지를 위치와 함께 세션 임시 폴더의 사실 파일에 적는다. 요구와 추측은 적지 않는다. 연결할 주변 시스템이 없는 완전히 새 작업일 때만 비워도 된다.
 
-The first three change only through the user. The 의도 sentence goes verbatim into every instruction you give another agent: candidates, the judge, any other child.
+**의도만 묻는다.** 어떤 결과를 무엇을 위해 원하는지가 의도다. 세부 요구를 캐거나 구현 방법을 고르게 하지 않는다. 지금까지 정리된 것을 번호 붙인 줄로 보여 준다.
 
-## Align
+- **확인됨**: 사용자의 말 그대로. 고쳐 쓰거나 합치거나 요약하지 않는다.
+- **아직 모호**: 이것만 다시 묻는다. 다시 묻기는 최대 두 번이다.
+- **사람만 정할 것**: 코드를 봐도 답이 없고 사용자의 선택이 필요한 것.
 
-- Ask about the intent only: what result the user wants and what it is for. This is aligning, not collecting detailed requirements, and not choosing how to build.
-- What reading or running the code can answer, check yourself. Ask only what the user alone can decide.
-- While checking, write the facts file in the session scratch directory: how the existing code behaves now and where (file and symbol or line). It holds no requirements and no guesses, and naming a file is not a fact. Leave it empty only for genuinely greenfield work with no surrounding system to integrate.
-- Show what has been settled as numbered lines under three headings and ask again only about the second:
-  - 확인됨: lines the user confirmed.
-  - 아직 모호: lines that can still be read more than one way.
-  - 사람만 정할 것: choices nobody but the user can make.
-- Ask again at most twice. What the user leaves to you ("알아서 해") is left to the implementer and does not become a chosen line.
-- 확인됨 lines stay in the user's words. Do not rewrite, merge or summarize them: what a rewrite drops, the implementation drops.
+사용자가 "알아서 해"라고 한 것은 구현하는 쪽에 맡긴다. 확인된 줄로 올리지 않는다.
 
-## Confirm the intent
-
-Restate the intent in one sentence and ask exactly:
+**한 문장으로 확인받는다.** 의도를 한 문장으로 다시 말하고, 사실 파일은 내용 없이 위치만 한 줄 붙인 뒤 이렇게 묻는다.
 
 > 이 줄만 읽은 사람이 네가 생각한 결과에 도달할까?
 
-Under it add one line with the path of the facts file. Do not show its content.
+- **예**: 구현으로 간다.
+- **문구 고치기**: 사용자가 준 문장을 그대로 쓰고 다시 묻는다.
+- **빠진 범위**: 더해서 다시 묻는다.
 
-| Answer | What you do |
-|---|---|
-| 예 | The sentence is the 의도. |
-| 문구 고치기 | Use the user's sentence verbatim and ask again. |
-| 빠진 범위 | Restate with the missing scope and ask again. |
+최대 두 번 돌고, 그래도 안 맞으면 더 좁은 질문을 한다. 처음부터 모호한 것이 없으면 정리한 줄과 이 확인을 한 번에 보여 준다.
 
-Do not loop more than twice. If it still does not fit, stop pushing one sentence and ask a narrower question.
+**확인된 뒤에는 고정한다.** 요청 원문, 의도 문장, 사용자가 고른 내용은 사용자를 거쳐야만 바뀐다. 다른 에이전트에게 주는 모든 지시에는 의도 문장을 글자 그대로 넣는다.
 
-## Fork
+## 2. 답이 여럿일 수 있으면 여럿을 만든다
 
-You decide; the user is not asked, and size does not decide it.
+의도가 확인되면 만드는 방식을 스스로 정한다. 사용자에게 묻지 않는다.
 
-- More than one valid implementation shape (error handling, abstraction layer, test structure), or a change that crosses a function boundary → independent parallel candidates.
-- Otherwise → single implementation.
+**설계부터 겨룰지 정한다.** 변경이 함수 경계를 넘거나 소유권을 옮기면 구현하기 전에 [design.md](design.md)를 읽고 따른다. 모양이 이미 구체적으로 정해진 기계적인 작업이면 건너뛴다.
 
-Say in one line which branch and why, then continue. That line is a notice, not a question.
+**그다음 구현 방식을 정한다.** 정해진 설계가 있으면 그 설계 안에서 본다.
 
-## Build guidelines
+- **독립 병렬**: 유효한 구현 모양이 둘 이상이다. [parallel.md](parallel.md)를 읽고 따른다.
+- **단일**: 하나뿐이다. 하위 에이전트 하나가 구현하고 너는 검토하고 검증한다. [parallel.md](parallel.md)의 "하나만 맡길 때"를 따른다. 변경이 작아도 직접 구현하지 않는다. 만든 쪽과 검토하는 쪽을 나누려는 것이다.
 
-Whoever implements follows these, in both branches. They are pstack's text, verbatim.
+크기로 가르지 않는다. 새로 만드는 일과 기존 코드를 고치는 일도 나누지 않는다. 전후 비교는 규칙이 아니다.
+
+어느 쪽이든 아래 구현 지침을 따른다.
 
 ```
 # Laziness Protocol
@@ -88,110 +72,32 @@ Make simplification a continual investment. Leave the design slightly simpler an
 - When a reference has no novel content, delete it rather than leaving a stub
 ```
 
-## Single implementation
+구현을 시작한 뒤 사용자에게 가는 것은 셋뿐이다.
 
-You are the implementer. Work from the 의도, the 요청 원문, the chosen lines and the facts file, following the build guidelines, then verify as below.
+- 되돌릴 수 없는 일의 앞: 공유 브랜치 force-push, 배포, 데이터 삭제, 고객에게 보내는 메시지
+- 사용자만 정할 수 있는 선택
+- 진짜 막다른 길
 
-## Independent parallel candidates
+되돌릴 수 있는 일은 묻지 않고 한다. 예외로, 하위 에이전트가 권한에 막혀 `needs_authorization`으로 돌아오면 우회하지 않고 그대로 알린다.
 
-Before any candidate runs:
+## 3. 돌려 본 결과로만 판정한다
 
-1. Write the 평가 기준 to a file: 3-6 concrete, gradeable criteria for what success means on this request. Candidates cannot see them, so they add no requirement that is not in the message.
-2. Choose the executors: at least two candidates and one judge. The defaults:
+요청이 다루는 바로 그 표면에서 직접 돌려 본다. 화면이면 화면, 명령이면 그 명령, API면 실제 호출이다. 의도 문장과 사용자가 고른 줄이 그 결과에서 이루어졌는지 본다.
 
-   | Role | Model |
-   |---|---|
-   | Candidate 1 | `cpa-claude/claude-opus-5-6` |
-   | Candidate 2 | `opengateway/deepseek/deepseek-v4.1-flash-eco` |
-   | Judge | `opengateway/deepseek/deepseek-v4.1-flash-eco` |
+다음은 통과가 아니다. 남아 있으면 통과하지 않았다고 밝힌다.
 
-   The judge must be from another family than the main session's model, because the main session makes the final pick. It may be the same model as a candidate. When the main session itself runs on the judge's family, use a judge from another family.
-3. Give each candidate its own work location. Use a git worktree when the repository is a clean git repository (pi-subagents `worktree: true`). Otherwise use `arena-<name>/candidate-<n>/` in the session scratch directory, with the target folder copied in when existing code is being changed.
-4. Put the facts file at a path every candidate can read.
+- 만든 쪽의 말. 너 자신의 말도 포함한다.
+- 돌리지 않은 확인
+- 결론이 안 난 확인
+- 다른 표면에서 한 확인
 
-Every candidate gets the same message. Fill only the angle-bracket slots and change nothing else; only 작업 위치 differs between candidates. With a worktree the path is not known in advance, so fill 작업 위치 with the candidate's own working directory.
+**통과하면 끝이다.** 무엇을 돌렸고 무엇이 나왔는지를 사용자에게 알린다.
 
-```
-산출물: 이 저장소에서 아래 요청을 구현한 코드 변경과 새 동작의 테스트.
-이 저장소에 대한 사용자 요청:
-<요청 원문 그대로>
-의도:
-<의도 확인에서 사용자가 맞다고 한 한 문장 그대로>
-사용자가 고른 내용:
-- <사용자가 확인한 줄 그대로>
-확인된 사실: <사실 파일 경로>
-작업 위치: <이 후보 전용 폴더>
-작업 위치에 산출물을 만들고, 고려한 다른 방안과 버린 이유를 적은 짧은 rationale을 <작업 위치>/rationale.md에 남겨.
-구현 지침:
-<Build guidelines 절의 블록 안 글 그대로>
----
-실행 환경:
-- 물어볼 사람이 없다. 스스로 정하고 끝까지 구현해.
-- 작업 위치 안에서만 써.
-- 커밋하지 말고 git add -A로 스테이지만 해.
-```
+**통과하지 못하면 원인에 맞는 곳으로 돌아간다.**
 
-A candidate that produces no result is dropped and the fact is noted. It is not run again.
+- 코드로 알 수 있는 사실을 몰랐다: 사실 파일에 더하고 다시 구현한다.
+- 사용자만 정할 수 있는 선택이었다: 묻고, 답을 그대로 사용자가 고른 내용의 새 줄로 더한다.
+- 설계가 틀렸다: [design.md](design.md)의 "설계를 버릴 때"를 따른다.
+- 구현이 틀렸다: [parallel.md](parallel.md)에서 단일이었다면 "하나만 맡길 때", 병렬이었다면 "다시 돌리기"를 따라 고치고 다시 돌려 본다.
 
-### Running them through pi-subagents
-
-Candidates and the judge run through the pi-subagents `subagent_workflow` tool (from codemode, `tools.subagent_workflow(...)`, when it is not offered directly). Running them is part of this skill, so do not ask the user whether to delegate. Write no other run code. For the exact fields read `docs/workflows.md` and `docs/tool-reference.md` in the installed package (`~/.pi/agent/npm/node_modules/pi-subagents/`). What the run has to satisfy:
-
-- One workflow script written for this run into the scratch directory, started with one `subagent_workflow({ file: "<script path>", async: true })`. Check it first with `subagent_workflow({ file: "<script path>", validate: true })`. After launching, return control; do not poll.
-- Candidates are writer children launched together, each in its own work location, arranged so that one failing does not stop the others.
-- The judge is a read-only child, started after the candidates settle.
-- Every child names its `model` explicitly; without it the child runs on its agent's own default model. When a default is not available, choose a replacement that keeps the judge rule and say so.
-- A child reported as finished has finished, which says nothing about whether its work is right.
-- A child the permission layer refused (`needs_authorization`) is reported to the user as it is. Do not route around it.
-
-### Judge
-
-- The judge receives only the 평가 기준, the candidate locations and the 의도 sentence.
-- It grades each criterion per candidate, gives no total score, and says which checks it could not make.
-- Its recommendation is not final. A read-only judge cannot run anything, so running is yours.
-- If no judge can run, pick alone and say so.
-
-### Compare, pick, graft
-
-- Read every candidate in full yourself, rationale included.
-- Compare per criterion and pick one candidate as the base. When two feel tied, prefer the cleaner boundary or smaller API. Fold in one or two strengths from the others by hand. Never average candidates.
-- Record why the base was picked, where each graft came from, and why the others were rejected.
-
-## Verify
-
-Both branches end here.
-
-- Run the result on the surface the request is about: the tests, and the actual behaviour.
-- The maker's word is not a pass. A check that was not run, was inconclusive, or ran on another surface is not a pass; say so.
-- A graft changes the result, so verify again after grafting.
-- A pass ends the work. There is no further round after a pass.
-
-## Run again
-
-Run again when the candidates diverge widely or verification finds a problem. Wide divergence means the request was under-specified, so reframe and re-run instead of averaging. A verification problem means either the frame was wrong (reframe and re-run) or a candidate had the answer and the graft missed it (go back to grafting).
-
-| What | On a re-run |
-|---|---|
-| 요청 원문, 의도, chosen lines | Unchanged. To change one, ask the user. |
-| The facts file | You add what the last round revealed. |
-| The criteria | You may change them. |
-| The executors (count, models) | You may change them. |
-
-- When the cause is a fact the code can show, add it to the facts file and re-run.
-- When the cause is a choice only the user can make, ask, and add the answer verbatim as a new chosen line.
-- Add no new slot to the message.
-- There is no cap on rounds. A plateau is not a stop: change the approach and continue. A real dead end is reported instead of repeated. Never lower the requirement to call it done.
-
-## After implementation starts
-
-| Situation | What you do |
-|---|---|
-| Reversible work | Do it without asking. |
-| An irreversible write: force-push to a shared branch, a deploy, data deletion, a message to a customer | Always pause and ask first. |
-| Something running the code can answer | Find out; do not ask. |
-| A choice only the user can make | Ask. |
-| A real dead end | Tell the user. |
-
-## Report
-
-Lead with the result. Then: which branch ran, why the base was picked and where the grafts came from, what verification ran and what it showed, which candidates were dropped, and what was not checked.
+횟수 상한은 없다. 제자리걸음이면 멈추지 말고 접근을 바꾼다. 진짜 막다른 길이면 무엇이 막는지 알린다. 요구를 낮추거나 실패를 덮어서 끝내지 않는다.
