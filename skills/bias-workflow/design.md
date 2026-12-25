@@ -1,14 +1,18 @@
-# Designs compete first
+# Settle the design first
 
-Candidates compete with design sketches instead of implementations, and you implement from the one merged design. A sketch is types, function signatures and module layout, with function bodies left empty.
+You design it yourself: sketch two shapes and pick one. Candidates compete only when the design is large or contested. A sketch is types, function signatures and module layout, with function bodies left empty.
 
 ## Fill in the facts first
 
 Write in the facts file how the systems touched by the code to change work. File names alone are not enough. If the design changes ownership or layers, also find and write down why the current shape came to be.
 
+## Sketch two shapes yourself
+
+Sketch two different shapes in the session temp folder, following the design guidelines in the message below, and go to "Pick one". If the design is large or contested, run the design candidates instead of sketching alone.
+
 ## Run the design candidates
 
-Write the criteria, create the work locations, and run the candidates and the judge as in [parallel.md](parallel.md). Only two things differ: name the folders `design-<n>` instead of `build-<n>`, and use this message.
+Write the evaluation criteria, create the work locations, and run the candidates and the judge as in [parallel.md](parallel.md). Only two things differ: name the folders `design-<n>` instead of `build-<n>`, and use this message.
 
 ```
 Deliverable: a design sketch for implementing the request below in this repository. Write types, function signatures and module layout as code, and leave function bodies as not implemented.
@@ -40,9 +44,9 @@ Environment:
 - Do not commit; only stage with git add -A.
 ```
 
-## Merge into one
+## Pick one
 
-Before merging, there must be at least two candidates with different structures, even if the first candidate looks good enough. Small differences within one shape do not count as a different structure.
+Before picking, there must be at least two sketches with different structures, even if the first one looks good enough. Small differences within one shape do not count as a different structure.
 
 Fix or discard a design caught by any of these.
 
@@ -55,15 +59,15 @@ Fix or discard a design caught by any of these.
 - Outsiders can reach into a module's internals.
 - The same list, kept in sync by hand, exists in several places.
 
-Picking the base and grafting strengths works as in parallel.md. Between usable candidates, pick the one that hides more complexity behind a smaller, simpler interface. Assume the next person to change it is an agent that sees only the files it opened, copies the nearest example, and takes the shortest path that compiles. Pick the design where a change that looks right from one file alone is also right for the whole repository.
+If candidates competed, compare them and graft strengths as in [parallel.md](parallel.md). Between usable sketches, pick the one that hides more complexity behind a smaller, simpler interface. Assume the next person to change it is an agent that sees only the files it opened, copies the nearest example, and takes the shortest path that compiles. Pick the design where a change that looks right from one file alone is also right for the whole repository.
 
-Keep the merged design in the session temp folder, not in the project, and add to its rationale the base, what was grafted, and what was discarded and why. Stop to show it only if the user asked to see it before implementation; otherwise implement right away.
+Keep the settled design in the session temp folder, not in the project, with a rationale of what was picked, what was grafted if anything, and what was discarded and why. Stop to show it only if the user asked to see it before implementation; otherwise implement right away.
 
 ## Implement to the design
 
-Go back to section 2 of [SKILL.md](SKILL.md) and decide between single and independent parallel. Either way, add the location of the merged design and "The implementation follows this design" to the facts file so they reach the implementing subagents.
+Go back to section 2 of [SKILL.md](SKILL.md) and decide between single and independent parallel. Either way, add the location of the settled design and "The implementation follows this design" to the facts file so they reach the implementing subagents.
 
-The merged design is a contract the implementation must keep. If something has to differ from it, do not let it pass silently: work out whether the design is wrong, a requirement was missed, or the implementation overreaches, and state it in the final answer.
+The settled design is a contract the implementation must keep. If something has to differ from it, do not let it pass silently: work out whether the design is wrong, a requirement was missed, or the implementation overreaches, and state it in the final answer.
 
 ## When to discard the design
 
@@ -76,4 +80,4 @@ If problems the design cannot accommodate keep recurring, do not patch it; disca
 - Callers have to know internal rules to use it.
 - The same deviation from the design shows up two or more times.
 
-Reread what has been built so far and add it to the facts file, treat the newly learned constraints as if known from the start, subtract before adding, and run the design candidates again.
+Reread what has been built so far and add it to the facts file, treat the newly learned constraints as if known from the start, subtract before adding, and design again from "Sketch two shapes yourself".

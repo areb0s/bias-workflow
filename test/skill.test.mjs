@@ -31,6 +31,32 @@ test('fixed texts: the implementation guidelines and the candidate message are v
   assert.deepEqual(fenced(parallel).map(sha256), ['9e96b294abe6edf81a4c61e3653556579c2665c9f30ece0f1185d8b8c5f8ff19']);
 });
 
+const section = (text, heading) => text.split(/^## /m).find((part) => part.startsWith(`${heading}\n`));
+
+test('intent: the sentence says only what and why, the conditions are numbered lines approved with it and reach the judge', () => {
+  const intent = section(skill, "1. Get the intent confirmed, don't guess it");
+  assert.match(intent, /one sentence that says only what and why/);
+  assert.match(intent, /conditions whose wording must be kept as numbered lines/);
+  assert.match(intent, /Before showing them, check the sentence against each numbered line and cut any phrase that line already covers, even in other words\. Keep only what the sentence needs to name the result and what it is for\./);
+  assert.match(intent, /^> .*this sentence and these conditions/m);
+  assert.match(section(parallel, 'Run the candidates and the judge'), /`intent` is the intent sentence followed by the lines of what the user chose/);
+});
+
+test('design: the main model sketches two shapes, candidates compete only when it is large or contested', () => {
+  assert.match(section(design, 'Sketch two shapes yourself'), /Sketch two different shapes[\s\S]*large or contested, run the design candidates/);
+  assert.match(section(design, 'When to discard the design'), /design again from "Sketch two shapes yourself"/);
+  assert.ok(section(design, 'Pick one'));
+});
+
+test('evaluation criteria: written before handing over, sent to a single build, hidden from candidates, checked at the end', () => {
+  const criteria = section(parallel, 'Write the evaluation criteria first');
+  assert.match(criteria, /Before handing anything over, single or parallel, write criteria that fit/);
+  assert.match(criteria, /When comparing candidates, write 3 to 6/);
+  assert.match(criteria, /For single, send the criteria with the message\. For parallel, hide them from the candidates/);
+  assert.match(section(parallel, 'Handing over just one'), /^1\. Write the evaluation criteria.*add the line `Evaluation criteria:`/m);
+  assert.match(section(skill, '3. Judge only by results you ran'), /evaluation criteria written before the implementation was handed over/);
+});
+
 const AsyncFunction = (async () => {}).constructor;
 const [message] = fenced(parallel);
 const defaults = {

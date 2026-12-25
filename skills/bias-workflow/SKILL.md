@@ -25,30 +25,30 @@ This applies to every code request. Do not skip it because the request is small,
 
 What the user left to you ("you decide") goes to the implementing side. Do not promote it to a confirmed line.
 
-**Get one sentence confirmed.** Restate the intent in one sentence, add one line with only the location of the facts file, not its contents, and ask:
+**Get the sentence and the conditions confirmed together.** Restate the intent in one sentence that says only what and why, short enough to take in at a glance. Below it, show the conditions whose wording must be kept as numbered lines, taken from the confirmed lines and the user's choices. Before showing them, check the sentence against each numbered line and cut any phrase that line already covers, even in other words. Keep only what the sentence needs to name the result and what it is for. Add one line with only the location of the facts file, not its contents, and ask:
 
-> Would someone who read only this line arrive at the result you have in mind?
+> Would someone who read only this sentence and these conditions arrive at the result you have in mind?
 
 - **Yes**: go on to implementation.
-- **Fix the wording**: use the sentence the user gives as is and ask again.
-- **Missing scope**: add it and ask again.
+- **Fix the wording**: use the wording the user gives as is and ask again.
+- **Missing scope**: add it to the sentence if it is what or why, otherwise as a new numbered line, and ask again.
 
-Go around at most twice; if it still doesn't fit, ask a narrower question. If nothing was unclear from the start, show the settled lines and this confirmation together.
+Go around at most twice; if it still doesn't fit, ask a narrower question. If nothing was unclear from the start, go straight to this confirmation.
 
-**Once confirmed, it is fixed.** The original request, the intent sentence and what the user chose change only through the user. Put the intent sentence verbatim in every instruction you give another agent.
+**Once confirmed, it is fixed.** The original request, the intent sentence and what the user chose change only through the user. What the user chose includes the numbered conditions. Put it and the intent sentence verbatim in every instruction you give another agent.
 
 ## 2. If there can be several answers, make several
 
 Once the intent is confirmed, decide how to build it yourself. Do not ask the user.
 
-**Decide whether designs should compete first.** If the change crosses function boundaries or moves ownership, read and follow [design.md](design.md) before implementing. Skip it for mechanical work whose shape is already concretely settled.
+**Settle the design first.** If the change crosses function boundaries or moves ownership, read and follow [design.md](design.md) before implementing. Skip it for mechanical work whose shape is already concretely settled.
 
 **Then decide how to implement.** If there is a settled design, judge within that design.
 
 - **Independent parallel**: there are two or more valid implementation shapes. Read and follow [parallel.md](parallel.md).
 - **Single**: there is only one. One subagent implements; you review and verify. Follow "Handing over just one" in [parallel.md](parallel.md). Do not implement it yourself even if the change is small. The point is to separate the maker from the reviewer.
 
-Do not decide by size. Do not treat building something new and changing existing code differently either. A before/after comparison is not a rule.
+Do not decide between these two by size. Do not treat building something new and changing existing code differently either. A before/after comparison is not a rule.
 
 Either way, follow the implementation guidelines below.
 
@@ -82,7 +82,7 @@ Do reversible things without asking. One exception: if a subagent comes back wit
 
 ## 3. Judge only by results you ran
 
-Run it yourself on the very surface the request is about: the screen if it is a screen, the command if it is a command, a real call if it is an API. Check that the intent sentence and the lines the user chose came true in that result.
+Run it yourself on the very surface the request is about: the screen if it is a screen, the command if it is a command, a real call if it is an API. Check that the intent sentence, the lines the user chose and the evaluation criteria written before the implementation was handed over came true in that result.
 
 The following are not a pass. If any remain, say that it has not passed.
 

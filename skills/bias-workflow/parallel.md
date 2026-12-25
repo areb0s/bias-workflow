@@ -4,9 +4,9 @@ For independent parallel, several candidates get the same message and build with
 
 ## Write the evaluation criteria first
 
-Before launching candidates, write 3 to 6 criteria that fit this request. Criteria written after seeing the outputs get pulled toward them. Do not put a requirement in the criteria that is not in the message below. No common fixed gates, no elimination marks, no automatic total scores.
+Before handing anything over, single or parallel, write criteria that fit this request, each specific enough to tell whether it is met. The final verification checks them too. Criteria written after seeing the outputs get pulled toward them. Do not put a requirement in the criteria that is not in the message below. When comparing candidates, write 3 to 6, with no common fixed gates, no elimination marks, no automatic total scores.
 
-Hide the criteria from the candidates. They can see neighboring folders too, so do not leave the criteria in a file; pass them only through `args` of the script below.
+For single, send the criteria with the message. For parallel, hide them from the candidates. They can see neighboring folders too, so do not leave the criteria in a file; pass them only through `args` of the script below.
 
 ## Create a work location per candidate
 
@@ -47,7 +47,7 @@ Use pi-subagents without modifying it. Do not create new execution code beyond t
 
 Save the script in the session temp folder, check it with `subagent_workflow({ file, args, validate: true })`, then launch it with `subagent_workflow({ file, args, async: true })`. If the tool is not directly visible, call it as `tools.subagent_workflow(...)` in codemode.
 
-`args` is `{ message, intent, rubric, candidates: [{ dir, model }], judgeModel }`, up to 16 KiB in total. If it is larger, write `message` as a string inside the script.
+`args` is `{ message, intent, rubric, candidates: [{ dir, model }], judgeModel }`, up to 16 KiB in total. If it is larger, write `message` as a string inside the script. `intent` is the intent sentence followed by the lines of what the user chose, all verbatim, so that the judge sees the conditions too.
 
 Default models:
 
@@ -110,13 +110,13 @@ If they diverged over a choice only the user can make, ask, and add the answer v
 
 ## Handing over just one
 
-Do not use the evaluation criteria, the judge or the script above.
+Do not use the judge or the script above.
 
-1. Create one work location and fill in the message the same way as above. Fill in `<this candidate's own folder>` and `<work location>` yourself too.
+1. Write the evaluation criteria, create one work location and fill in the message the same way as above. Fill in `<this candidate's own folder>` and `<work location>` yourself too. At the end of the message, add the line `Evaluation criteria:` and the criteria below it.
 2. Launch it with `subagent({ agent: "worker", label: "<work> build 1", model, cwd: <work location>, task: <message> })`. The default model is `cpa-claude/claude-opus-5-6`; if it is unavailable, switch to another model and say so.
 3. Read what changed yourself to the end and review it. The implementer's report is not evidence.
 4. Put it into the project, verify and clean up as in steps 4 to 6 of "Pick one and graft".
 
 If review or verification finds something to fix, do not fix it yourself; hand it to a new subagent. Keep the work location and the message as they are, and add to the facts file what is wrong and how, and that the earlier work is in that work location. For this reason, delete the work location only after verification passes.
 
-If you cannot launch a subagent, implement it yourself and say so. Also implement it yourself when you are running as a subagent.
+If you cannot launch a subagent, still write the criteria first, then implement it yourself and say so. Also implement it yourself when you are running as a subagent.
