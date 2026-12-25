@@ -10,7 +10,7 @@ A pi package with two parts.
 | Path | What it is |
 |---|---|
 | `skills/bias-workflow/SKILL.md` | The method |
-| `skills/bias-workflow/design.md` | How to settle the design before implementing: the model sketches two shapes and picks one, and candidates compete only when the design is large or contested; read only when a change crosses function boundaries or moves ownership |
+| `skills/bias-workflow/blueprint.md` | How to settle the design before implementing: the model sketches two shapes and picks one, and candidates compete only when the design is large or contested; read only when a change crosses function boundaries or moves ownership |
 | `skills/bias-workflow/parallel.md` | How to hand the implementation to one subagent, or run and compare parallel candidates |
 | `extensions/index.ts` | Wiring of the context policy into the session |
 | `src/context/brief.mjs` | The brief prompt, its validation, the config defaults |

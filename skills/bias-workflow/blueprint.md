@@ -12,7 +12,7 @@ Sketch two different shapes in the session temp folder, even if the first one lo
 
 ## Run the design candidates
 
-Write the evaluation criteria, create the work locations, and run the candidates and the judge as in [parallel.md](parallel.md). Only three things differ: name the folders `design-<n>` instead of `build-<n>`, make the standard in "Pick one" one of the evaluation criteria, and use this message.
+Write the evaluation criteria, create the work locations, and run the candidates and the judge as in [parallel.md](parallel.md). Only three things differ: name the folders `blueprint-<n>` instead of `build-<n>`, make the standard in "Pick one" one of the evaluation criteria, and use this message.
 
 ```
 Deliverable: a design sketch for implementing the request below in this repository. Write types, function signatures and module layout as code, and leave function bodies as not implemented. In the design, each piece of state has one owner, each task has one way to do it, and callers need to know least.

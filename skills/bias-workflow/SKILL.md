@@ -41,7 +41,7 @@ Go around at most twice; if it still doesn't fit, ask a narrower question. If no
 
 Once the intent is confirmed, decide how to build it yourself. Do not ask the user.
 
-**Settle the design first.** If the change crosses function boundaries or moves ownership, read and follow [design.md](design.md) before implementing. Skip it for mechanical work whose shape is already concretely settled.
+**Settle the design first.** If the change crosses function boundaries or moves ownership, read and follow [blueprint.md](blueprint.md) before implementing. Skip it for mechanical work whose shape is already concretely settled.
 
 **Then decide how to implement.** If there is a settled design, judge within that design.
 
@@ -97,7 +97,7 @@ The following are not a pass. If any remain, say that it has not passed.
 
 - You missed a fact the code could have told you: add it to the facts file and implement again.
 - It was a choice only the user can make: ask, and add the answer verbatim as a new line in what the user chose.
-- The design was wrong: follow "When to discard the design" in [design.md](design.md).
+- The design was wrong: follow "When to discard the design" in [blueprint.md](blueprint.md).
 - The implementation was wrong: in [parallel.md](parallel.md), follow "Handing over just one" if it was single or "Running again" if it was parallel, fix it, and run it again.
 
 There is no limit on the number of rounds. If you are going in circles, don't stop; change the approach. If it is a real dead end, say what blocks it. Do not finish by lowering the requirements or covering up a failure.

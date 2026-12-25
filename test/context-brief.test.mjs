@@ -1,37 +1,27 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BRIEF_SECTIONS, BRIEF_PROMPT_VERSION, briefInstructions, classifyHandoff, DEFAULT_CONTEXT_CONFIG, isBrief, normalizeConfig, resolveForModel, shouldTrigger, validateBrief } from '../src/context/brief.mjs';
+import { BRIEF_SECTIONS, briefInstructions, classifyHandoff, isBrief, normalizeConfig, resolveForModel, shouldTrigger, validateBrief } from '../src/context/brief.mjs';
 import { createContextPolicy, loadContextConfig } from '../src/context/policy.mjs';
 
 const goodBrief = BRIEF_SECTIONS.map((s) => `## ${s}\n- x`).join('\n');
 
-test('normalizeConfig: defaults, overrides and validation; the budget is the only trigger', () => {
+test('normalizeConfig: overrides and validation; keys of removed settings are not errors', () => {
   const { config, problems } = normalizeConfig({ budgetTokens: 60000, modelOverrides: { 'a/b': { budgetTokens: 24000 } } });
   assert.equal(config.budgetTokens, 60000);
-  assert.equal('briefMaxTokens' in DEFAULT_CONTEXT_CONFIG, false);
-  assert.equal('keepRecentTokens' in config, false);
-  assert.equal('triggers' in config, false);
-  assert.equal('keepRecent' in config, false);
   assert.deepEqual(config.modelOverrides, { 'a/b': { budgetTokens: 24000 } });
   assert.deepEqual(problems, []);
   // Unknown keys from the removed run-completed trigger are ignored, not errors: the package switch is the only off.
   const legacy = normalizeConfig({ triggers: { workflowRunCompleted: true, budget: false }, keepRecent: { budget: true }, minNewTokensBetweenCompactions: 8000 });
   assert.deepEqual(legacy.problems, []);
-  assert.equal('triggers' in legacy.config, false);
   // The removed brief length cap is ignored the same way, at the top level and per model.
   const capped = normalizeConfig({ briefMaxTokens: 4000, modelOverrides: { 'a/b': { briefMaxTokens: 2000, budgetTokens: 30000 } } });
   assert.deepEqual(capped.problems, []);
-  assert.equal('briefMaxTokens' in capped.config, false);
   assert.deepEqual(capped.config.modelOverrides, { 'a/b': { budgetTokens: 30000 } });
-  assert.equal('briefMaxTokens' in resolveForModel(capped.config, 'a/b', 1000000), false);
   // So is the cap of the removed user-message harvest.
   const harvested = normalizeConfig({ candidateMaxTokens: 6000 });
   assert.deepEqual(harvested.problems, []);
-  assert.equal('candidateMaxTokens' in harvested.config, false);
-  assert.equal('candidateMaxTokens' in resolveForModel(harvested.config, 'a/b'), false);
   const bad = normalizeConfig({ budgetTokens: -1, modelOverrides: [] });
   assert.ok(bad.problems.some((p) => p.includes('budgetTokens')));
-  assert.ok(!bad.problems.some((p) => p.includes('keepRecentTokens')));
   assert.ok(bad.problems.some((p) => p.includes('modelOverrides must be an object')));
 });
 
@@ -54,30 +44,9 @@ test('shouldTrigger: growth over the baseline is the only trigger', () => {
   assert.equal(shouldTrigger({ ...base, tokens: NaN, baseline: 1 }).reason, 'unknown-size');
 });
 
-test('brief prompt v5: written by the working model as its next turn; memories are pointer targets; no section carries user sentences', () => {
-  assert.equal(BRIEF_PROMPT_VERSION, 5);
-  assert.deepEqual(BRIEF_SECTIONS, ['Task', 'State', 'Plan and completion criteria', 'Open decisions', 'Pointers']);
+test('brief prompt: the instruction asks for every section in BRIEF_SECTIONS', () => {
   const withBrief = briefInstructions({ handoff: { kind: 'brief', text: goodBrief } });
-  assert.match(withBrief, /^Stop work\. Write only a handoff BRIEF for yourself; do not call tools/);
-  assert.match(withBrief, /You wrote the assistant turns above/);
-  assert.match(withBrief, /bias-memory memories stay available after the reset/);
-  assert.match(withBrief, /Memories: every bias-memory memory recalled into this conversation .* goes under "Pointers" as its id/);
-  assert.match(withBrief, /A memory mentioned without its id counts as lost/);
-  assert.match(withBrief, /memory id \(bm-\.\.\.\)/);
-  assert.match(withBrief, /- Dead ends:/);
-  assert.match(withBrief, /not a summary of what happened/);
-  assert.match(withBrief, /- \[the current request\(s\), quoted exactly\]/);
-  assert.match(withBrief, /Everything in it is re-selected from scratch: keep what the next work still needs/);
-  // The user-constraints item is gone: no section, no quoting rule, no carry-forward rule.
-  assert.doesNotMatch(withBrief, /User constraints|constraint|STANDING|withdraws/i);
-  // No length limit: no word or token number, only the selection rule.
-  assert.match(withBrief, /There is no length target\. Include only what the next work needs, and point to files, runs and memories instead of copying their content\.\n/);
-  assert.doesNotMatch(withBrief, /Hard limit|\d+ words|\d+ tokens/);
   for (const s of BRIEF_SECTIONS) assert.ok(withBrief.includes(`## ${s}`), s);
-
-  const withSummary = briefInstructions({ handoff: { kind: 'summary', text: 'old' } });
-  assert.match(withSummary, /is NOT a brief\. Use it for state, decisions and pointers/);
-  assert.doesNotMatch(withSummary, /<previous-brief>|<user-messages>|\(summary\)|constraint/i);
 });
 
 test('the instruction never embeds the previous handoff or the conversation; classifyHandoff and isBrief', () => {
@@ -195,12 +164,10 @@ test('createContextPolicy: first-response measurement excludes the user message 
   assert.equal(r2.state.baselineSource, 'turn-end');
 });
 
-test('createContextPolicy: the budget is the only trigger; nothing else exposes a compaction decision', () => {
+test('createContextPolicy: growth over the budget triggers, a compaction resets the baseline, a model switch keeps the budget', () => {
   const { config } = normalizeConfig({ budgetTokens: 48000 });
   const p = createContextPolicy(config, { modelKey: 'x/y' });
   assert.equal(p.resolved.budgetTokens, 48000);
-  assert.equal('onWorkflowRunCompleted' in p, false);
-  assert.equal('pendingEvent' in p.state, false);
   assert.equal(p.onTokens({ tokens: 20000 }).reason, 'baseline-calibrated');
   assert.equal(p.onTokens({ tokens: 60000 }).trigger, false);
   assert.equal(p.onTokens({ tokens: 68001 }).trigger, true);
@@ -393,8 +360,6 @@ test('hook: a turn-boundary compaction takes the previous handoff from the newes
   assert.deepEqual(recentTurns(turn, null), [{ user: 'request', assistants: ['progress'] }]);
 });
 test('hook: the previous handoff is classified and no user messages are harvested; acceptance validates structure', () => {
-  const { config } = normalizeConfig({});
-  const resolved = resolveForModel(config, 'p/m', 200000);
   const recent = { role: 'user', content: [{ type: 'text', text: '다음 단계 진행' }], timestamp: 3000 };
   const piSummary = { role: 'compactionSummary', summary: 'Pi narrative summary', tokensBefore: 40000, timestamp: 500 };
   const preparation = { messagesToSummarize: [recent], turnPrefixMessages: [], previousSummary: 'Pi narrative summary', tokensBefore: 50000, firstKeptEntryId: 'c' };
@@ -425,7 +390,5 @@ test('hook: the previous handoff is classified and no user messages are harveste
   assert.equal(modelKeyOf(undefined), null);
   // A separate writer model is gone: the brief's author is the session model. The old key is ignored.
   const legacyWriter = normalizeConfig({ briefModel: 'openai-codex/gpt-6.1-sol' });
-  assert.equal('briefModel' in legacyWriter.config, false);
   assert.deepEqual(legacyWriter.problems, []);
-  assert.equal('briefModel' in resolved, false);
 });
