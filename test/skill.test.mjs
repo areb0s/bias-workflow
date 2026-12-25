@@ -20,10 +20,15 @@ test('frontmatter: the name matches the folder, the description is a plain YAML 
   }
 });
 
+test('the skill files are in English and tell the model to write to the user in the user\'s language', () => {
+  for (const text of [skill, parallel, design]) assert.doesNotMatch(text, /\p{Script=Hangul}/u);
+  assert.match(skill, /Write what the user reads in the user's language/);
+});
+
 test('fixed texts: the implementation guidelines and the candidate message are verbatim', () => {
   // Fixed by the user. A changed hash means the fixed text changed, not that the test is stale.
   assert.deepEqual(fenced(skill).map(sha256), ['b6e9bc2bddc6c29968eaea30958af5315f5576249fa51d4091ba9dc778f4a011']);
-  assert.deepEqual(fenced(parallel).map(sha256), ['ee9738a77931a47c9153981c638d5438d3ce9f1d7867cf9fd2f33e2d1eb37a69']);
+  assert.deepEqual(fenced(parallel).map(sha256), ['9e96b294abe6edf81a4c61e3653556579c2665c9f30ece0f1185d8b8c5f8ff19']);
 });
 
 const AsyncFunction = (async () => {}).constructor;
@@ -56,8 +61,8 @@ test('parallel script: candidates get one message that differs only in the folde
   const { launched, judged, result } = await runScript({ '/a': true, '/b': true });
   assert.deepEqual(launched.map(({ agent, model, cwd }) => [agent, model, cwd]), [['worker', 'm1', '/a'], ['worker', 'm2', '/b']]);
   assert.equal(launched[0].task.replaceAll('/a', '/b'), launched[1].task.replaceAll('/a', '/b'));
-  assert.match(launched[0].task, /^작업 위치: \/a$/m);
-  assert.ok(launched[0].task.includes('rationale을 /a/rationale.md에'));
+  assert.match(launched[0].task, /^Work location: \/a$/m);
+  assert.ok(launched[0].task.includes('in /a/rationale.md.'));
   assert.doesNotMatch(JSON.stringify(launched), /RUBRIC/);
   assert.equal(judged.agent, 'reviewer');
   assert.equal(judged.model, 'm3');
@@ -70,8 +75,8 @@ test('design message: same inputs as the implementation message, and the same sc
   const inputs = (text) => text.split('\n').slice(1, 9);
   assert.deepEqual(inputs(designMessage), inputs(message));
   const { launched } = await runScript({ '/a': true, '/b': true }, { ...defaults, message: designMessage });
-  assert.ok(launched[0].task.includes('/a/rationale.md에'));
-  assert.doesNotMatch(launched[0].task, /<작업 위치>|<이 후보 전용 폴더>/);
+  assert.ok(launched[0].task.includes('in /a/rationale.md write'));
+  assert.doesNotMatch(launched[0].task, /<work location>|<this candidate's own folder>/);
 });
 
 test('parallel script: a failed candidate is reported but not judged; with none left there is no judge', async () => {

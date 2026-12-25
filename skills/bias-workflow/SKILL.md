@@ -1,56 +1,56 @@
 ---
 name: bias-workflow
-description: 모든 코드 요청(새 기능, 수정, 버그, 리팩터링, 설정)에 크기와 상관없이 쓰는 작업 방법. 사용자의 의도를 먼저 확인받고, 단일 구현이나 독립 병렬 후보로 만들고, 직접 돌려 본 결과로 판정한다. 프로젝트를 바꾸기 전에 읽는다.
+description: How to work on every code request (new feature, change, bug, refactoring, configuration), whatever its size. Get the user's intent confirmed first, build with a single implementation or independent parallel candidates, and judge by results you ran yourself. Read before changing the project.
 ---
 
 # bias-workflow
 
-모델은 일을 잘하지만 세 가지에 약하다. 모르는 것을 그럴듯한 추측으로 채우고, 한 번 나온 출력을 유일한 답으로 여기고, 자기 결과를 좋게 본다. 이 문서는 그 셋을 막는 틀만 정한다. 나머지 방법과 도구는 네가 정한다.
+Models work well but have three weaknesses: they fill what they don't know with plausible guesses, treat the first output as the only answer, and see their own results favorably. This document sets only the frame that prevents those three. The remaining methods and tools are yours to decide.
 
-여기 없는 상황에서는 이 순서로 판단한다. 사용자의 의도를 지키는 것이 먼저다. 그다음은 결과의 품질이고, 비용은 마지막이다. 하면 결과가 나아진다는 근거가 없는 절차나 장치는 더하지 않는다.
+In situations not covered here, judge in this order. Keeping the user's intent comes first, then the quality of the result, and cost last. Do not add a procedure or device without grounds that it improves the result.
 
-사용자가 읽는 문장은 한 번 읽고 바로 이해되게 쓴다. 이 문서에서만 통하는 말은 사용자에게 쓰지 않는다.
+Write what the user reads in the user's language, including the labels and the question below, so that it is understood in one reading. Do not use terms with the user that only make sense inside this document.
 
-## 1. 의도는 추측하지 않고 확인받는다
+## 1. Get the intent confirmed, don't guess it
 
-모든 코드 요청에 적용한다. 작다고 건너뛰거나, 할지 말지를 사용자에게 묻지 않는다. **사용자가 의도를 확인하기 전에는 프로젝트를 바꾸지 않는다.**
+This applies to every code request. Do not skip it because the request is small, and do not ask the user whether to do it. **Do not change the project before the user confirms the intent.**
 
-**먼저 직접 알아본다.** 코드를 읽거나 돌려서 알 수 있는 것은 묻지 않는다. 기존 코드가 지금 어떻게 동작하는지를 위치와 함께 세션 임시 폴더의 사실 파일에 적는다. 요구와 추측은 적지 않는다. 연결할 주변 시스템이 없는 완전히 새 작업일 때만 비워도 된다.
+**Find out yourself first.** Do not ask what you can learn by reading or running the code. In a facts file in the session temp folder, write how the existing code behaves now, with locations. Do not write requirements or guesses there. It may be empty only for entirely new work with no surrounding system to connect to.
 
-**의도만 묻는다.** 어떤 결과를 무엇을 위해 원하는지가 의도다. 세부 요구를 캐거나 구현 방법을 고르게 하지 않는다. 지금까지 정리된 것을 번호 붙인 줄로 보여 준다.
+**Ask only about intent.** Intent is what result the user wants and what for. Do not dig for detailed requirements or make the user choose an implementation method. Show what is settled so far as numbered lines.
 
-- **확인됨**: 사용자의 말 그대로. 고쳐 쓰거나 합치거나 요약하지 않는다.
-- **아직 모호**: 이것만 다시 묻는다. 다시 묻기는 최대 두 번이다.
-- **사람만 정할 것**: 코드를 봐도 답이 없고 사용자의 선택이 필요한 것.
+- **Confirmed**: the user's words exactly. Do not reword, merge or summarize them.
+- **Still unclear**: ask again about these only. Ask again at most twice.
+- **Only a person can decide**: the code has no answer and the user has to choose.
 
-사용자가 "알아서 해"라고 한 것은 구현하는 쪽에 맡긴다. 확인된 줄로 올리지 않는다.
+What the user left to you ("you decide") goes to the implementing side. Do not promote it to a confirmed line.
 
-**한 문장으로 확인받는다.** 의도를 한 문장으로 다시 말하고, 사실 파일은 내용 없이 위치만 한 줄 붙인 뒤 이렇게 묻는다.
+**Get one sentence confirmed.** Restate the intent in one sentence, add one line with only the location of the facts file, not its contents, and ask:
 
-> 이 줄만 읽은 사람이 네가 생각한 결과에 도달할까?
+> Would someone who read only this line arrive at the result you have in mind?
 
-- **예**: 구현으로 간다.
-- **문구 고치기**: 사용자가 준 문장을 그대로 쓰고 다시 묻는다.
-- **빠진 범위**: 더해서 다시 묻는다.
+- **Yes**: go on to implementation.
+- **Fix the wording**: use the sentence the user gives as is and ask again.
+- **Missing scope**: add it and ask again.
 
-최대 두 번 돌고, 그래도 안 맞으면 더 좁은 질문을 한다. 처음부터 모호한 것이 없으면 정리한 줄과 이 확인을 한 번에 보여 준다.
+Go around at most twice; if it still doesn't fit, ask a narrower question. If nothing was unclear from the start, show the settled lines and this confirmation together.
 
-**확인된 뒤에는 고정한다.** 요청 원문, 의도 문장, 사용자가 고른 내용은 사용자를 거쳐야만 바뀐다. 다른 에이전트에게 주는 모든 지시에는 의도 문장을 글자 그대로 넣는다.
+**Once confirmed, it is fixed.** The original request, the intent sentence and what the user chose change only through the user. Put the intent sentence verbatim in every instruction you give another agent.
 
-## 2. 답이 여럿일 수 있으면 여럿을 만든다
+## 2. If there can be several answers, make several
 
-의도가 확인되면 만드는 방식을 스스로 정한다. 사용자에게 묻지 않는다.
+Once the intent is confirmed, decide how to build it yourself. Do not ask the user.
 
-**설계부터 겨룰지 정한다.** 변경이 함수 경계를 넘거나 소유권을 옮기면 구현하기 전에 [design.md](design.md)를 읽고 따른다. 모양이 이미 구체적으로 정해진 기계적인 작업이면 건너뛴다.
+**Decide whether designs should compete first.** If the change crosses function boundaries or moves ownership, read and follow [design.md](design.md) before implementing. Skip it for mechanical work whose shape is already concretely settled.
 
-**그다음 구현 방식을 정한다.** 정해진 설계가 있으면 그 설계 안에서 본다.
+**Then decide how to implement.** If there is a settled design, judge within that design.
 
-- **독립 병렬**: 유효한 구현 모양이 둘 이상이다. [parallel.md](parallel.md)를 읽고 따른다.
-- **단일**: 하나뿐이다. 하위 에이전트 하나가 구현하고 너는 검토하고 검증한다. [parallel.md](parallel.md)의 "하나만 맡길 때"를 따른다. 변경이 작아도 직접 구현하지 않는다. 만든 쪽과 검토하는 쪽을 나누려는 것이다.
+- **Independent parallel**: there are two or more valid implementation shapes. Read and follow [parallel.md](parallel.md).
+- **Single**: there is only one. One subagent implements; you review and verify. Follow "Handing over just one" in [parallel.md](parallel.md). Do not implement it yourself even if the change is small. The point is to separate the maker from the reviewer.
 
-크기로 가르지 않는다. 새로 만드는 일과 기존 코드를 고치는 일도 나누지 않는다. 전후 비교는 규칙이 아니다.
+Do not decide by size. Do not treat building something new and changing existing code differently either. A before/after comparison is not a rule.
 
-어느 쪽이든 아래 구현 지침을 따른다.
+Either way, follow the implementation guidelines below.
 
 ```
 # Laziness Protocol
@@ -72,32 +72,32 @@ Make simplification a continual investment. Leave the design slightly simpler an
 - When a reference has no novel content, delete it rather than leaving a stub
 ```
 
-구현을 시작한 뒤 사용자에게 가는 것은 셋뿐이다.
+After implementation starts, only three things go to the user.
 
-- 되돌릴 수 없는 일의 앞: 공유 브랜치 force-push, 배포, 데이터 삭제, 고객에게 보내는 메시지
-- 사용자만 정할 수 있는 선택
-- 진짜 막다른 길
+- Before anything irreversible: force-pushing a shared branch, deploying, deleting data, sending messages to customers
+- A choice only the user can make
+- A real dead end
 
-되돌릴 수 있는 일은 묻지 않고 한다. 예외로, 하위 에이전트가 권한에 막혀 `needs_authorization`으로 돌아오면 우회하지 않고 그대로 알린다.
+Do reversible things without asking. One exception: if a subagent comes back with `needs_authorization` because a permission blocked it, do not work around it; report it as is.
 
-## 3. 돌려 본 결과로만 판정한다
+## 3. Judge only by results you ran
 
-요청이 다루는 바로 그 표면에서 직접 돌려 본다. 화면이면 화면, 명령이면 그 명령, API면 실제 호출이다. 의도 문장과 사용자가 고른 줄이 그 결과에서 이루어졌는지 본다.
+Run it yourself on the very surface the request is about: the screen if it is a screen, the command if it is a command, a real call if it is an API. Check that the intent sentence and the lines the user chose came true in that result.
 
-다음은 통과가 아니다. 남아 있으면 통과하지 않았다고 밝힌다.
+The following are not a pass. If any remain, say that it has not passed.
 
-- 만든 쪽의 말. 너 자신의 말도 포함한다.
-- 돌리지 않은 확인
-- 결론이 안 난 확인
-- 다른 표면에서 한 확인
+- The word of whoever made it, including your own
+- A check that was not run
+- A check that was inconclusive
+- A check done on a different surface
 
-**통과하면 끝이다.** 무엇을 돌렸고 무엇이 나왔는지를 사용자에게 알린다.
+**If it passes, you are done.** Tell the user what you ran and what came out.
 
-**통과하지 못하면 원인에 맞는 곳으로 돌아간다.**
+**If it does not pass, go back to the place that matches the cause.**
 
-- 코드로 알 수 있는 사실을 몰랐다: 사실 파일에 더하고 다시 구현한다.
-- 사용자만 정할 수 있는 선택이었다: 묻고, 답을 그대로 사용자가 고른 내용의 새 줄로 더한다.
-- 설계가 틀렸다: [design.md](design.md)의 "설계를 버릴 때"를 따른다.
-- 구현이 틀렸다: [parallel.md](parallel.md)에서 단일이었다면 "하나만 맡길 때", 병렬이었다면 "다시 돌리기"를 따라 고치고 다시 돌려 본다.
+- You missed a fact the code could have told you: add it to the facts file and implement again.
+- It was a choice only the user can make: ask, and add the answer verbatim as a new line in what the user chose.
+- The design was wrong: follow "When to discard the design" in [design.md](design.md).
+- The implementation was wrong: in [parallel.md](parallel.md), follow "Handing over just one" if it was single or "Running again" if it was parallel, fix it, and run it again.
 
-횟수 상한은 없다. 제자리걸음이면 멈추지 말고 접근을 바꾼다. 진짜 막다른 길이면 무엇이 막는지 알린다. 요구를 낮추거나 실패를 덮어서 끝내지 않는다.
+There is no limit on the number of rounds. If you are going in circles, don't stop; change the approach. If it is a real dead end, say what blocks it. Do not finish by lowering the requirements or covering up a failure.

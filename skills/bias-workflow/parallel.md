@@ -1,120 +1,120 @@
-# 하위 에이전트에게 맡기기
+# Handing work to subagents
 
-독립 병렬이면 같은 메시지를 받은 후보 여럿이 서로를 모른 채 만들고, 네가 비교해 하나를 바탕으로 고른다. 후보는 둘 이상, 심판은 하나다. 단일이면 맨 아래 "하나만 맡길 때"를 따른다.
+For independent parallel, several candidates get the same message and build without knowing of each other, and you compare them and pick one as the base. There are at least two candidates and one judge. For single, follow "Handing over just one" at the bottom.
 
-## 평가 기준을 먼저 쓴다
+## Write the evaluation criteria first
 
-후보를 띄우기 전에 이 요청에 맞는 기준을 3~6개 쓴다. 결과물을 보고 나서 쓰면 기준이 결과에 끌려간다. 아래 메시지에 없는 요구는 기준에 넣지 않는다. 공통 고정 관문, 탈락 표시, 자동 총점은 두지 않는다.
+Before launching candidates, write 3 to 6 criteria that fit this request. Criteria written after seeing the outputs get pulled toward them. Do not put a requirement in the criteria that is not in the message below. No common fixed gates, no elimination marks, no automatic total scores.
 
-기준은 후보에게 숨긴다. 후보는 옆 폴더도 볼 수 있으니 파일로 남기지 말고 아래 스크립트의 `args`로만 넘긴다.
+Hide the criteria from the candidates. They can see neighboring folders too, so do not leave the criteria in a file; pass them only through `args` of the script below.
 
-## 후보마다 작업 위치를 만든다
+## Create a work location per candidate
 
-- 깨끗한 git 저장소면 후보마다 `git worktree add --detach <경로>`로 만든다. pi-subagents의 `worktree: true`는 경로를 미리 알 수 없어 메시지를 채울 수 없다.
-- 아니면 세션 임시 폴더의 `arena-<이름>/candidate-<n>/`을 쓴다. 기존 코드를 고치는 일이면 대상 폴더를 복사하고, 그 복사본 안에서 지금 상태를 커밋해 둔다. 그래야 후보가 바꾼 것만 보인다.
+- In a clean git repository, create one per candidate with `git worktree add --detach <path>`. With `worktree: true` of pi-subagents the path is not known in advance, so the message cannot be filled in.
+- Otherwise use `arena-<name>/candidate-<n>/` in the session temp folder. If the work changes existing code, copy the target folder and commit the current state inside that copy, so that only what the candidate changed shows up.
 
-git이 무시하는 의존성처럼 테스트에 필요한 것이 빠지지 않았는지 확인한다.
+Check that nothing the tests need is missing, such as dependencies git ignores.
 
-## 메시지를 채운다
+## Fill in the message
 
-모든 후보가 같은 메시지를 받고 작업 위치만 다르다. 꺾쇠 칸만 채우고 새 칸을 더하지 않는다. `<이 후보 전용 폴더>`와 `<작업 위치>`는 그대로 두면 아래 스크립트가 후보마다 채운다. 구현 지침은 [SKILL.md](SKILL.md)의 블록을 글자 그대로 넣는다.
+Every candidate gets the same message; only the work location differs. Fill only the angle-bracket slots and add no new ones. Leave `<this candidate's own folder>` and `<work location>` as they are; the script below fills them per candidate. For the implementation guidelines, insert the block in [SKILL.md](SKILL.md) verbatim.
 
 ```
-산출물: 이 저장소에서 아래 요청을 구현한 코드 변경과 새 동작의 테스트.
-이 저장소에 대한 사용자 요청:
-<요청 원문 그대로>
-의도:
-<의도 확인에서 사용자가 맞다고 한 한 문장 그대로>
-사용자가 고른 내용:
-- <사용자가 확인한 줄 그대로>
-확인된 사실: <사실 파일 경로>
-작업 위치: <이 후보 전용 폴더>
-작업 위치에 산출물을 만들고, 고려한 다른 방안과 버린 이유를 적은 짧은 rationale을 <작업 위치>/rationale.md에 남겨.
-구현 지침:
-<구현 지침 원문 그대로>
+Deliverable: code changes that implement the request below in this repository, and tests of the new behavior.
+User request for this repository:
+<original request verbatim>
+Intent:
+<the one sentence the user approved in the intent confirmation, verbatim>
+What the user chose:
+- <line the user confirmed, verbatim>
+Verified facts: <facts file path>
+Work location: <this candidate's own folder>
+Create the deliverable in the work location, and leave a short rationale with the alternatives considered and why they were rejected in <work location>/rationale.md.
+Implementation guidelines:
+<implementation guidelines verbatim>
 ---
-실행 환경:
-- 물어볼 사람이 없다. 스스로 정하고 끝까지 구현해.
-- 작업 위치 안에서만 써.
-- 커밋하지 말고 git add -A로 스테이지만 해.
+Environment:
+- There is no one to ask. Decide yourself and implement it to the end.
+- Write only inside the work location.
+- Do not commit; only stage with git add -A.
 ```
 
-## 후보와 심판을 돌린다
+## Run the candidates and the judge
 
-pi-subagents를 고치지 않고 쓴다. 아래 스크립트 말고 새 실행 코드는 만들지 않는다.
+Use pi-subagents without modifying it. Do not create new execution code beyond the script below.
 
-스크립트를 세션 임시 폴더에 저장하고, `subagent_workflow({ file, args, validate: true })`로 검사한 뒤 `subagent_workflow({ file, args, async: true })`로 띄운다. 도구가 바로 안 보이면 codemode의 `tools.subagent_workflow(...)`로 부른다.
+Save the script in the session temp folder, check it with `subagent_workflow({ file, args, validate: true })`, then launch it with `subagent_workflow({ file, args, async: true })`. If the tool is not directly visible, call it as `tools.subagent_workflow(...)` in codemode.
 
-`args`는 `{ message, intent, rubric, candidates: [{ dir, model }], judgeModel }`이고 모두 합쳐 16 KiB까지다. 넘으면 `message`를 스크립트 안에 문자열로 적는다.
+`args` is `{ message, intent, rubric, candidates: [{ dir, model }], judgeModel }`, up to 16 KiB in total. If it is larger, write `message` as a string inside the script.
 
-기본 모델:
+Default models:
 
-- 후보: `cpa-claude/claude-opus-5-6`, `opengateway/deepseek/deepseek-v4.1-flash-eco`
-- 심판: `opengateway/deepseek/deepseek-v4.1-flash-eco`. 메인 세션과 같은 계열이면 다른 계열로 바꾼다.
+- Candidates: `cpa-claude/claude-opus-5-6`, `opengateway/deepseek/deepseek-v4.1-flash-eco`
+- Judge: `opengateway/deepseek/deepseek-v4.1-flash-eco`. If it is the same family as the main session, switch to another family.
 
-기본 모델을 쓸 수 없으면 다른 모델로 바꾸고 그 사실을 알린다. 그때도 심판은 메인 세션과 다른 계열이다.
+If a default model is unavailable, switch to another model and say so. Even then, the judge is of a different family from the main session.
 
 ```js
 const results = await runs.all(args.candidates.map(({ dir, model }, i) => ({
   key: `candidate-${i + 1}`,
-  label: `후보 ${i + 1}`,
+  label: `Candidate ${i + 1}`,
   agent: "worker",
   model,
   cwd: dir,
-  task: args.message.replaceAll("<이 후보 전용 폴더>", dir).replaceAll("<작업 위치>", dir),
+  task: args.message.replaceAll("<this candidate's own folder>", dir).replaceAll("<work location>", dir),
 })));
 const candidates = results.map(({ ok, state, error }, i) => ({ dir: args.candidates[i].dir, ok, state, error }));
 const finished = candidates.filter((c) => c.ok);
 if (finished.length === 0) return { candidates };
 
 const judge = await runs.run("judge", {
-  label: "심판",
+  label: "Judge",
   agent: "reviewer",
   model: args.judgeModel,
   task: [
-    "아래 폴더마다 같은 의도로 따로 만든 결과가 있다. 읽기만 하고 아무것도 바꾸지 마.",
-    "기준마다 후보를 비교하고 근거를 파일과 줄로 대. 후보가 스스로 적은 평가는 근거가 아니다.",
-    "총점은 내지 말고, 확인하지 못한 것은 확인하지 못했다고 적어.",
-    "마지막에 바탕으로 삼을 후보 하나와, 다른 후보에서 가져올 만한 점을 추천해.",
-    "의도:", args.intent,
-    "평가 기준:", args.rubric,
-    "후보 위치:", ...finished.map((c) => c.dir),
+    "Each folder below holds a result made separately from the same intent. Only read; do not change anything.",
+    "Compare the candidates on each criterion and cite files and lines as evidence. A candidate's own assessment of itself is not evidence.",
+    "Do not give total scores, and say so where you could not verify something.",
+    "At the end, recommend one candidate as the base and the points worth taking from the others.",
+    "Intent:", args.intent,
+    "Evaluation criteria:", args.rubric,
+    "Candidate locations:", ...finished.map((c) => c.dir),
   ].join("\n"),
 });
 return { candidates, judge: { ok: judge.ok, error: judge.error, output: judge.output } };
 ```
 
-`ok`는 끝났다는 뜻일 뿐 결과가 맞다는 뜻이 아니다. 결과를 못 낸 후보는 다시 돌리지 않고 빼고, 그 사실을 적는다. 심판을 못 돌렸으면 혼자 고르고 그 사실을 밝힌다.
+`ok` only means it finished, not that the result is right. Do not rerun a candidate that produced no result; leave it out and note that. If the judge could not be run, choose on your own and say so.
 
-## 하나를 고르고 옮긴다
+## Pick one and graft
 
-1. 모든 후보를 직접 끝까지 읽고 기준별로 비교한다. 심판의 추천은 참고이고 최종이 아니다.
-2. 바탕을 하나 고른다. 비슷하면 경계가 더 깔끔하거나 API가 더 작은 쪽이다.
-3. 다른 후보의 장점은 한두 개만 손으로 옮긴다. 여러 후보를 섞어 평균 내지 않는다.
-4. 결과를 프로젝트에 넣는다. `rationale.md`는 뺀다.
-5. SKILL.md의 3번대로 프로젝트에서 검증한다. 후보 폴더에서 통과한 것은 대신하지 못한다.
-6. 끝나면 직접 만든 worktree를 지운다. 권한에 막히면 남겨 두고 위치를 알린다.
+1. Read every candidate yourself to the end and compare them criterion by criterion. The judge's recommendation is input, not the final word.
+2. Pick one base. If they are close, take the one with cleaner boundaries or the smaller API.
+3. Graft only one or two strengths from the other candidates, by hand. Do not blend several candidates into an average.
+4. Put the result into the project, without `rationale.md`.
+5. Verify in the project as in section 3 of SKILL.md. A pass in the candidate folder does not replace this.
+6. When done, delete the worktrees you created. If a permission blocks it, leave them and report where they are.
 
-마무리 답에 고른 이유, 옮긴 것과 그 출처, 다른 후보를 버린 이유, 빠진 후보, 검증 결과를 적는다.
+In the final answer, give the reason for the pick, what was grafted and from where, why the other candidates were rejected, candidates that dropped out, and the verification result.
 
-## 다시 돌리기
+## Running again
 
-후보가 크게 갈리거나 검증에서 문제가 나올 때만 다시 돌린다. 검증에서 나온 문제의 답이 이미 어느 후보에 있었으면 다시 돌리지 말고 옮기는 단계로 돌아간다.
+Run again only when the candidates diverge widely or verification finds a problem. If some candidate already had the answer to the problem verification found, do not run again; go back to the grafting step.
 
-- 바꿀 수 있는 것: 사실 파일에 더하기, 평가 기준, 후보의 수와 모델
-- 그대로 두는 것: 요청 원문, 의도 문장, 사용자가 고른 내용, 메시지의 칸
+- May change: additions to the facts file, the evaluation criteria, the number and models of candidates
+- Stays as is: the original request, the intent sentence, what the user chose, the slots of the message
 
-사용자만 정할 수 있는 선택 때문에 갈렸으면 묻고, 답을 그대로 고른 내용의 새 줄로 더한다. 다시 돌릴 때는 새 작업 위치를 쓴다.
+If they diverged over a choice only the user can make, ask, and add the answer verbatim as a new line in what the user chose. Use new work locations when running again.
 
-## 하나만 맡길 때
+## Handing over just one
 
-평가 기준, 심판, 위 스크립트는 쓰지 않는다.
+Do not use the evaluation criteria, the judge or the script above.
 
-1. 위와 같은 방법으로 작업 위치를 하나 만들고 메시지를 채운다. `<이 후보 전용 폴더>`와 `<작업 위치>`도 직접 채운다.
-2. `subagent({ agent: "worker", model, cwd: <작업 위치>, task: <메시지> })`로 띄운다. 기본 모델은 `cpa-claude/claude-opus-5-6`이고, 쓸 수 없으면 다른 모델로 바꾸고 그 사실을 알린다.
-3. 바뀐 것을 직접 끝까지 읽고 검토한다. 구현한 쪽의 보고는 근거가 아니다.
-4. "하나를 고르고 옮긴다"의 4~6대로 프로젝트에 넣고, 검증하고, 정리한다.
+1. Create one work location and fill in the message the same way as above. Fill in `<this candidate's own folder>` and `<work location>` yourself too.
+2. Launch it with `subagent({ agent: "worker", model, cwd: <work location>, task: <message> })`. The default model is `cpa-claude/claude-opus-5-6`; if it is unavailable, switch to another model and say so.
+3. Read what changed yourself to the end and review it. The implementer's report is not evidence.
+4. Put it into the project, verify and clean up as in steps 4 to 6 of "Pick one and graft".
 
-검토나 검증에서 고칠 것이 나오면 직접 고치지 않고 새 하위 에이전트에게 맡긴다. 작업 위치와 메시지는 그대로 쓰고, 사실 파일에 무엇이 어떻게 틀렸는지와 앞서 만든 것이 그 작업 위치에 있다는 것을 더한다. 그래서 작업 위치는 검증을 통과한 뒤에 지운다.
+If review or verification finds something to fix, do not fix it yourself; hand it to a new subagent. Keep the work location and the message as they are, and add to the facts file what is wrong and how, and that the earlier work is in that work location. For this reason, delete the work location only after verification passes.
 
-하위 에이전트를 띄울 수 없으면 직접 구현하고 그 사실을 밝힌다. 네가 하위 에이전트로 돌고 있을 때도 직접 구현한다.
+If you cannot launch a subagent, implement it yourself and say so. Also implement it yourself when you are running as a subagent.
