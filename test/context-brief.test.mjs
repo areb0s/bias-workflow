@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BRIEF_SECTIONS, briefInstructions, classifyHandoff, isBrief, normalizeConfig, resolveForModel, shouldTrigger, validateBrief } from '../src/context/brief.mjs';
-import { createContextPolicy, loadContextConfig } from '../src/context/policy.mjs';
+import { BRIEF_SECTIONS, briefInstructions, classifyHandoff, isBrief, normalizeConfig, resolveForModel, shouldTrigger, validateBrief } from '../src/context/brief.ts';
+import { createContextPolicy, loadContextConfig } from '../src/context/policy.ts';
 
 const goodBrief = BRIEF_SECTIONS.map((s) => `## ${s}\n- x`).join('\n');
 
@@ -205,7 +205,7 @@ test('loadContextConfig: project file wins over user file, invalid JSON reported
   assert.ok(broken.problems[0].includes('bias-workflow.json'));
 });
 
-import { prepareBriefRequest, acceptBrief, lastCompactionSummary, livePrefixOf, modelKeyOf, recentTurns, replayAssistantTexts, withLivePrefix } from '../src/context/hook.mjs';
+import { prepareBriefRequest, acceptBrief, lastCompactionSummary, livePrefixOf, modelKeyOf, recentTurns, replayAssistantTexts, withLivePrefix } from '../src/context/hook.ts';
 
 test('live prefix: the brief request is sent with the tool declarations and system prompt of the session\'s last request', () => {
   const tools = [{ name: 'write', cache_control: { type: 'ephemeral' } }], system = [{ type: 'text', text: 'prompt for this run' }];

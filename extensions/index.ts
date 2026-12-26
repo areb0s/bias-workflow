@@ -3,7 +3,7 @@
  * (skills/bias-workflow/SKILL.md); this extension registers no tool and no command.
  *
  * Context policy: replaces Pi's accumulating compaction summary with a brief for the next unit
- * of work (src/context/brief.mjs, prompt v5), triggered by an absolute token budget on growth since
+ * of work (src/context/brief.ts, prompt v5), triggered by an absolute token budget on growth since
  * the measured baseline (default 24K, per-model overrides). The budget is checked after every
  * turn: in the middle of a request (tool results in, next model call ahead) the brief is written
  * at the turn boundary and the run continues from it; at the end of a request Pi's compaction is
@@ -20,16 +20,16 @@
  * `compact` rule.
  *
  * Package on/off is the only switch: there is no `enabled` flag. Config: <project>/.pi/bias-workflow.json
- * then ~/.pi/agent/bias-workflow.json, key `context` (see src/context/policy.mjs).
+ * then ~/.pi/agent/bias-workflow.json, key `context` (see src/context/policy.ts).
  */
 import os from "node:os";
-import type { ContextWithSystemEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { AssistantMessageComponent, convertToLlm, getMarkdownTheme, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { type Component, Container, Spacer } from "@earendil-works/pi-tui";
-// The context modules are plain ESM .mjs (tested without Pi); the extension is glue only.
-import { loadContextConfig, createContextPolicy } from "../src/context/policy.mjs";
-import { prepareBriefRequest, acceptBrief, lastCompactionSummary, liveConversation, livePrefixOf, modelKeyOf, promptTokensOf, recentTurns, replayAssistantTexts, userMessageText, withLivePrefix } from "../src/context/hook.mjs";
-import { estimateTokensFromText } from "../src/context/brief.mjs";
+// The context modules are tested without Pi; the extension is glue only.
+import { loadContextConfig, createContextPolicy } from "../src/context/policy.ts";
+import { prepareBriefRequest, acceptBrief, lastCompactionSummary, liveConversation, livePrefixOf, modelKeyOf, promptTokensOf, recentTurns, replayAssistantTexts, type ReplayTurn, type SentRequest, userMessageText, withLivePrefix } from "../src/context/hook.ts";
+import { estimateTokensFromText } from "../src/context/brief.ts";
 
 const ENTRY = "bias-workflow-context";
 const EARLIER = "bias-workflow-earlier";
@@ -66,8 +66,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
   let livePrefix: ReturnType<typeof livePrefixOf> = null;
   pi.on("before_provider_request", (event) => { livePrefix = livePrefixOf(event.payload); });
 
-  // Message list of the session's last request, and the session's leaf when it was sent.
-  let sent: { messages: ContextWithSystemEvent["messages"]; leafId: string | null } | null = null;
+  let sent: SentRequest | null = null;
   pi.on("context_with_system", (event, ctx) => { sent = { messages: [...event.messages], leafId: ctx.sessionManager.getLeafId() }; });
 
   pi.on("session_start", (_event, ctx) => {
@@ -86,7 +85,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
         const data = entry.data as { kind?: string; tokens?: number } | undefined;
         if (data?.kind === "baseline" && Number.isFinite(data.tokens)) { restoredBaseline = data.tokens as number; lastTokens = null; }
       } else if (entry.type === "message" && entry.message.role === "assistant") {
-        const u = (entry.message as { usage?: { input: number; output: number; cacheRead: number; cacheWrite: number } }).usage;
+        const u = entry.message.usage;
         if (u) lastTokens = u.input + u.output + u.cacheRead + u.cacheWrite;
       }
     }
@@ -99,7 +98,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
   // kept messages. Measured here rather than at turn end so the first turn's work counts as growth.
   let lastUserText = "";
   pi.on("message_end", (event, ctx) => {
-    const m = event.message as { role: string; content: unknown; usage?: { input: number; output: number; cacheRead: number; cacheWrite: number }; stopReason?: string };
+    const m = event.message;
     if (m.role === "user") { lastUserText = userMessageText(m); return; }
     if (m.role !== "assistant" || !m.usage || m.stopReason === "error" || m.stopReason === "aborted") return;
     const p = ensurePolicy(ctx);
@@ -173,7 +172,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
   // The conversation the compaction took off the screen, drawn with Pi's live chat components,
   // with rules between consecutive replies and at the compaction boundary. Always in full:
   // it stands in for the chat, so there is no collapsed form.
-  pi.registerEntryRenderer<{ turns: { user: string; assistants?: string[]; assistant?: string }[] }>(EARLIER, (entry, _options, theme) => {
+  pi.registerEntryRenderer<{ turns: ReplayTurn[] }>(EARLIER, (entry, _options, theme) => {
     const turns = entry.data?.turns ?? [];
     if (!turns.length) return undefined;
     const chat = new Container();

@@ -10,22 +10,19 @@
 // package disables the policy.
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { normalizeConfig, resolveForModel, shouldTrigger } from './brief.mjs';
+import { type ContextConfig, normalizeConfig, type RawContextConfig, resolveForModel, shouldTrigger } from './brief.ts';
 
 export const CONFIG_FILE = 'bias-workflow.json';
 
-/**
- * @param {{ projectDir?: string, homeDir?: string, readFile?: (file: string) => string, exists?: (file: string) => boolean }} [options]
- */
-export function loadContextConfig({ projectDir, homeDir, readFile = (f) => readFileSync(f, 'utf8'), exists = existsSync } = {}) {
-  const candidates = [];
+export function loadContextConfig({ projectDir, homeDir, readFile = (f) => readFileSync(f, 'utf8'), exists = existsSync }: { projectDir?: string; homeDir?: string; readFile?: (file: string) => string; exists?: (file: string) => boolean } = {}) {
+  const candidates: { scope: string; file: string }[] = [];
   if (projectDir) candidates.push({ scope: 'project', file: path.join(projectDir, '.pi', CONFIG_FILE) });
   if (homeDir) candidates.push({ scope: 'user', file: path.join(homeDir, '.pi', 'agent', CONFIG_FILE) });
-  const problems = [];
+  const problems: string[] = [];
   for (const c of candidates) {
     if (!exists(c.file)) continue;
-    let raw;
-    try { raw = JSON.parse(readFile(c.file)); } catch (e) { problems.push(`${c.file}: ${e.message}`); continue; }
+    let raw: { context?: RawContextConfig } | null;
+    try { raw = JSON.parse(readFile(c.file)); } catch (e) { problems.push(`${c.file}: ${(e as Error).message}`); continue; }
     const section = raw && typeof raw === 'object' ? raw.context ?? {} : {};
     const n = normalizeConfig(section);
     return { config: n.config, source: c, problems: [...problems, ...n.problems.map((p) => `${c.file}: context.${p}`)] };
@@ -35,11 +32,7 @@ export function loadContextConfig({ projectDir, homeDir, readFile = (f) => readF
 
 // Per-session policy object. The host feeds token counts; the policy answers whether to compact now
 // and records the outcome so the next baseline is measured fresh.
-/**
- * @param {ReturnType<typeof normalizeConfig>['config']} config
- * @param {{ modelKey?: string | null }} [options]
- */
-export function createContextPolicy(config, { modelKey = null } = {}) {
+export function createContextPolicy(config: ContextConfig, { modelKey = null }: { modelKey?: string | null } = {}) {
   let resolved = resolveForModel(config, modelKey);
   // `baseline` is the provider-measured context size the budget is counted from: prefix + brief +
   // the recent messages Pi kept, i.e. the state right after the last compaction. It is unknown
@@ -51,13 +44,17 @@ export function createContextPolicy(config, { modelKey = null } = {}) {
   // tokens - baseline is then content added since the compaction, whatever the prefix is.
   // When the prefix changes (model switch, restart) the growth so far is carried into the new
   // baseline instead of being forgiven.
-  const state = {
+  const state: {
+    baseline: number | null; baselineProvisional: boolean; baselineSource: string | null; baselineModelKey: string | null;
+    carriedGrowth: number; lastTokens: number | null;
+    compactions: number; lastReason: string | null;
+  } = {
     baseline: null, baselineProvisional: true, baselineSource: null, baselineModelKey: modelKey,
     carriedGrowth: 0, lastTokens: null,
     compactions: 0, lastReason: null,
   };
 
-  const setBaseline = (tokens, source) => {
+  const setBaseline = (tokens: number, source: string) => {
     state.baseline = Math.max(0, Math.round(tokens - state.carriedGrowth));
     state.carriedGrowth = 0;
     state.baselineProvisional = false;
@@ -65,7 +62,7 @@ export function createContextPolicy(config, { modelKey = null } = {}) {
     state.baselineModelKey = modelKey;
   };
   // End-of-turn fallback: only when no first-response measurement arrived.
-  const calibrate = (tokens) => {
+  const calibrate = (tokens: number) => {
     if (!Number.isFinite(tokens)) return false;
     state.lastTokens = tokens;
     if (!state.baselineProvisional && state.baseline !== null) return false;
@@ -81,8 +78,7 @@ export function createContextPolicy(config, { modelKey = null } = {}) {
   return {
     get resolved() { return resolved; },
     get state() { return { ...state }; },
-    /** @param {string | null} nextModelKey */
-    setModel(nextModelKey) {
+    setModel(nextModelKey: string | null) {
       if (nextModelKey !== state.baselineModelKey) { invalidate(); state.baselineModelKey = nextModelKey; }
       modelKey = nextModelKey;
       resolved = resolveForModel(config, modelKey);
@@ -93,8 +89,7 @@ export function createContextPolicy(config, { modelKey = null } = {}) {
     // provider counted for the request (input + cache read + cache write), which is prefix + brief +
     // kept messages + the user message; `userMessageTokens` is an estimate of that user message.
     // Returns the new baseline, or null when the baseline was already measured.
-    /** @param {{ promptTokens: number | null, userMessageTokens?: number }} m @returns {number | null} */
-    onFirstResponse({ promptTokens, userMessageTokens = 0 }) {
+    onFirstResponse({ promptTokens, userMessageTokens = 0 }: { promptTokens: number; userMessageTokens?: number }) {
       if (!Number.isFinite(promptTokens)) return null;
       if (!state.baselineProvisional && state.baseline !== null) return null;
       setBaseline(promptTokens - Math.max(0, userMessageTokens || 0), 'first-response');
@@ -102,8 +97,7 @@ export function createContextPolicy(config, { modelKey = null } = {}) {
     },
 
     // Session restart: the recorded baseline and the last measured size, so growth is carried.
-    /** @param {{ baseline: number | null, lastTokens?: number | null }} r */
-    restore({ baseline, lastTokens = null }) {
+    restore({ baseline, lastTokens = null }: { baseline: number; lastTokens?: number | null }) {
       if (!Number.isFinite(baseline)) return;
       state.baseline = baseline; state.baselineProvisional = false; state.baselineSource = 'restored';
       state.lastTokens = Number.isFinite(lastTokens) ? lastTokens : null;
@@ -112,14 +106,14 @@ export function createContextPolicy(config, { modelKey = null } = {}) {
 
     // Called when the host knows the current context size (after each agent turn). The host compacts
     // when `trigger` is true.
-    onTokens({ tokens }) {
+    onTokens({ tokens }: { tokens: number }) {
       if (calibrate(tokens)) return { trigger: false, reason: 'baseline-calibrated', baseline: state.baseline };
       return shouldTrigger({ tokens, baseline: state.baseline, budgetTokens: resolved.budgetTokens });
     },
 
     // Record a completed compaction. The size it left behind is unknown until the next response
     // measures it (`onFirstResponse`, or the end-of-turn fallback).
-    recordCompaction({ reason = 'over-budget' } = {}) {
+    recordCompaction({ reason = 'over-budget' }: { reason?: string } = {}) {
       state.baseline = null;
       state.baselineProvisional = true;
       state.baselineSource = null;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
-import { BRIEF_SECTIONS } from '../src/context/brief.mjs';
+import { BRIEF_SECTIONS } from '../src/context/brief.ts';
 
 // The repository has no node_modules: Pi's packages are replaced by the names the extension imports.
 const stubs = {
