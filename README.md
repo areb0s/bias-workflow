@@ -17,6 +17,7 @@ A pi package with two parts.
 | `src/context/policy.mjs` | Config lookup, budget and trigger state |
 | `src/context/hook.mjs` | Builds the brief request for a compaction and decides whether to accept the answer |
 | `test/context-brief.test.mjs` | Tests of the context modules |
+| `test/extension.test.mjs` | Tests of the extension's brief request, with Pi stubbed |
 | `test/skill.test.mjs` | Tests of the skill: its fixed texts and the script for parallel candidates |
 
 ## Install

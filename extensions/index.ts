@@ -28,7 +28,7 @@ import { AssistantMessageComponent, convertToLlm, getMarkdownTheme, UserMessageC
 import { type Component, Container, Spacer } from "@earendil-works/pi-tui";
 // The context modules are plain ESM .mjs (tested without Pi); the extension is glue only.
 import { loadContextConfig, createContextPolicy } from "../src/context/policy.mjs";
-import { prepareBriefRequest, acceptBrief, lastCompactionSummary, livePrefixOf, modelKeyOf, outputLimitFor, promptTokensOf, recentTurns, replayAssistantTexts, userMessageText, withLivePrefix } from "../src/context/hook.mjs";
+import { prepareBriefRequest, acceptBrief, lastCompactionSummary, livePrefixOf, modelKeyOf, promptTokensOf, recentTurns, replayAssistantTexts, userMessageText, withLivePrefix } from "../src/context/hook.mjs";
 import { estimateTokensFromText } from "../src/context/brief.mjs";
 
 const ENTRY = "bias-workflow-context";
@@ -124,12 +124,12 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
       const request = prepareBriefRequest({ preparation: { previousSummary: o.previousSummary }, conversation: ctx.sessionManager.buildSessionProjection().messages });
       const messages = [...convertToLlm(request.messages), { role: "user" as const, content: [{ type: "text" as const, text: request.instruction }], timestamp: Date.now() }];
       diag({ stage: "request", handoff: request.handoff.kind, messages: messages.length, livePrefix: livePrefix !== null, instructionChars: request.instruction.length, model: modelKeyOf(model) });
-      // No output cap of ours: the model's own limit applies, lowered only when the window has less room.
-      const maxTokens = outputLimitFor({ modelMaxTokens: model.maxTokens, contextWindow: model.contextWindow, inputTokens: o.tokensBefore + estimateTokensFromText(request.instruction) });
-      const response = await ctx.modelRegistry.complete(model, { messages }, { ...(maxTokens === undefined ? {} : { maxTokens }), signal: o.signal, sessionId: ctx.sessionManager.getSessionId(), onPayload: (payload: unknown) => withLivePrefix(payload, livePrefix) });
+      // Sent the way the session sends its own requests, so Pi derives the same thinking, effort and output limit.
+      const level = pi.getThinkingLevel();
+      const response = await ctx.modelRegistry.streamSimple(model, { messages }, { reasoning: level === "off" ? undefined : level, signal: o.signal, sessionId: ctx.sessionManager.getSessionId(), onPayload: (payload: unknown) => withLivePrefix(payload, livePrefix) }).result();
       const text = response.content.filter((c): c is { type: "text"; text: string } => c.type === "text").map((c) => c.text).join("\n");
       const accepted = acceptBrief(text);
-      if (!accepted.ok) { diag({ problem: "brief rejected", problems: accepted.problems, stopReason: response.stopReason, toolCalls: response.content.filter((c) => c.type === "toolCall").length, textChars: text.length, head: text.slice(0, 300), usage: response.usage ?? null, maxTokens: maxTokens ?? null }); warn(`brief rejected (${accepted.problems.join("; ")})`); return null; }
+      if (!accepted.ok) { diag({ problem: "brief rejected", problems: accepted.problems, stopReason: response.stopReason, toolCalls: response.content.filter((c) => c.type === "toolCall").length, textChars: text.length, head: text.slice(0, 300), usage: response.usage ?? null }); warn(`brief rejected (${accepted.problems.join("; ")})`); return null; }
       pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, briefTokens: accepted.tokens, tokensBefore: o.tokensBefore, reason: o.reason, model: modelKeyOf(model) });
       // Null makes a compaction that keeps no preceding entries.
       return { summary: accepted.brief!, firstKeptEntryId: request.firstKeptEntryId, usage: response.usage };

@@ -8,12 +8,13 @@ export const modelKeyOf = (model) => (model ? `${model.provider}/${model.id}` : 
 // Build the model request for one compaction. The brief is the session model's next turn in the live
 // conversation, so the request is the session's own request plus one user message, and the provider
 // can serve everything before that message from its prompt cache. A cache hit needs the request to
-// match the earlier one from its first byte, which takes two things:
+// match the earlier one, which takes three things:
 //  - the conversation: `conversation` is Pi's projection of the session, the list every request of
 //    the session is built from (system messages, the previous compaction summary as the first user
 //    message, then everything since, custom messages and the messages Pi would have kept included).
 //    A list rebuilt from the compaction preparation put the previous brief at the end instead.
 //  - the fixed prefix: see livePrefixOf.
+//  - the thinking level: the extension passes the session's own to the model call.
 // `instruction` is the user message appended after the conversation. The new context is the brief
 // alone: no earlier message is carried (firstKeptEntryId null for Pi). The baseline after a
 // compaction is the fixed prefix plus the brief.
@@ -59,15 +60,6 @@ export function acceptBrief(text) {
   if (!trimmed) return { ok: false, problems: ['empty brief'], brief: null, tokens: 0 };
   const check = validateBrief(trimmed);
   return { ok: check.ok, problems: check.problems, brief: check.ok ? trimmed : null, tokens: check.tokens };
-}
-
-// Output limit for the brief request. We set no cap of our own: undefined lets the provider use the
-// model's own output limit. A number is returned only when the context window has less room than
-// that, because providers refuse a request whose input plus output limit exceeds the window.
-export function outputLimitFor({ modelMaxTokens, contextWindow, inputTokens }) {
-  if (!(modelMaxTokens > 0) || !Number.isFinite(contextWindow) || !Number.isFinite(inputTokens)) return undefined;
-  const room = Math.max(1, Math.floor(contextWindow - inputTokens));
-  return modelMaxTokens <= room ? undefined : room;
 }
 
 // Provider-counted size of a request: everything the model read. Excludes the response.

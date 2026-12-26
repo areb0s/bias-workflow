@@ -205,7 +205,7 @@ test('loadContextConfig: project file wins over user file, invalid JSON reported
   assert.ok(broken.problems[0].includes('bias-workflow.json'));
 });
 
-import { prepareBriefRequest, acceptBrief, lastCompactionSummary, livePrefixOf, modelKeyOf, outputLimitFor, recentTurns, replayAssistantTexts, withLivePrefix } from '../src/context/hook.mjs';
+import { prepareBriefRequest, acceptBrief, lastCompactionSummary, livePrefixOf, modelKeyOf, recentTurns, replayAssistantTexts, withLivePrefix } from '../src/context/hook.mjs';
 
 test('live prefix: the brief request is sent with the tool declarations and system prompt of the session\'s last request', () => {
   const tools = [{ name: 'write', cache_control: { type: 'ephemeral' } }], system = [{ type: 'text', text: 'prompt for this run' }];
@@ -376,16 +376,6 @@ test('hook: the previous handoff is classified and no user messages are harveste
   assert.equal(acceptBrief(briefText + '\n' + 'y'.repeat(400000)).ok, true);
   assert.equal(acceptBrief('').ok, false);
   assert.equal(acceptBrief('## Task only').ok, false);
-  // Output limit: none of ours when the model's own limit fits the window; otherwise the room left in the real window.
-  assert.equal(outputLimitFor({ modelMaxTokens: 128000, contextWindow: 1000000, inputTokens: 150000 }), undefined);
-  assert.equal(outputLimitFor({ modelMaxTokens: 64000, contextWindow: 200000, inputTokens: 150000 }), 50000);
-  // The session that kept failing: past Pi's threshold (window minus 16384) there is still room for a brief.
-  assert.equal(outputLimitFor({ modelMaxTokens: 16384, contextWindow: 196608, inputTokens: 183643 }), 12965);
-  assert.equal(outputLimitFor({ modelMaxTokens: 16384, contextWindow: 196608, inputTokens: 180000 }), undefined);
-  assert.equal(outputLimitFor({ modelMaxTokens: 64000, contextWindow: 200000, inputTokens: 200500 }), 1);
-  assert.equal(outputLimitFor({ modelMaxTokens: 64000, contextWindow: Infinity, inputTokens: 150000 }), undefined);
-  assert.equal(outputLimitFor({ modelMaxTokens: undefined, contextWindow: 200000, inputTokens: 150000 }), undefined);
-  assert.equal(outputLimitFor({ modelMaxTokens: 64000, contextWindow: 200000, inputTokens: undefined }), undefined);
   assert.equal(modelKeyOf({ provider: 'claude-bridge', id: 'claude-fable-5-1' }), 'claude-bridge/claude-fable-5-1');
   assert.equal(modelKeyOf(undefined), null);
   // A separate writer model is gone: the brief's author is the session model. The old key is ignored.
