@@ -9,10 +9,7 @@ export const modelKeyOf = (model) => (model ? `${model.provider}/${model.id}` : 
 // conversation, so the request is the session's own request plus one user message, and the provider
 // can serve everything before that message from its prompt cache. A cache hit needs the request to
 // match the earlier one, which takes three things:
-//  - the conversation: `conversation` is Pi's projection of the session, the list every request of
-//    the session is built from (system messages, the previous compaction summary as the first user
-//    message, then everything since, custom messages and the messages Pi would have kept included).
-//    A list rebuilt from the compaction preparation put the previous brief at the end instead.
+//  - the conversation: see liveConversation.
 //  - the fixed prefix: see livePrefixOf.
 //  - the thinking level: the extension passes the session's own to the model call.
 // `instruction` is the user message appended after the conversation. The new context is the brief
@@ -21,6 +18,17 @@ export const modelKeyOf = (model) => (model ? `${model.provider}/${model.id}` : 
 export function prepareBriefRequest({ preparation, conversation }) {
   const handoff = classifyHandoff(preparation.previousSummary);
   return { messages: [...conversation], instruction: briefInstructions({ handoff }), handoff, firstKeptEntryId: null };
+}
+
+// The conversation the brief continues: the message list the session last sent, then what the
+// conversation gained after it. Pi's projection alone is not that list, because extensions can rewrite
+// the messages of each request (`context` and `context_with_system`) without the session recording it.
+// `sent` is the list with the id of the session's leaf when it was sent. When that entry is no longer in
+// the projection (compacted away, another branch) or nothing is recorded, the projection is used: system
+// messages, the previous compaction summary as the first user message, then everything since.
+export function liveConversation(projection, sent) {
+  const at = projection.entries.findIndex((e) => e.sourceEntry.id === sent?.leafId);
+  return at < 0 ? projection.messages : [...sent.messages, ...projection.entries.slice(at + 1).flatMap((e) => e.messages)];
 }
 
 // The summary of the branch's newest compaction: what Pi passes as `preparation.previousSummary` on

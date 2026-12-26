@@ -15,17 +15,25 @@ const { default: biasWorkflow } = await import('../extensions/index.ts');
 
 const goodBrief = BRIEF_SECTIONS.map((s) => `## ${s}\n- x`).join('\n');
 
+const user = (content) => ({ role: 'user', content });
+// An entry of Pi's session projection; state-only entries have no messages.
+const entry = (id, ...messages) => ({ sourceEntry: { id }, messages });
+
 // One compaction at the given thinking level: the arguments of the model call and what the handler returned.
-async function compactAt(thinkingLevel) {
+// `session.entries` is the projection, its last entry the leaf; `before` runs the session's earlier events.
+async function compactAt(thinkingLevel, { session = { entries: [entry('e1', user('hi'))] }, before = () => {} } = {}) {
   const handlers = {}, calls = [];
   biasWorkflow({ on: (name, handler) => { handlers[name] = handler; }, appendEntry() {}, registerEntryRenderer() {}, getThinkingLevel: () => thinkingLevel });
   handlers.before_provider_request({ payload: { model: 'm-1', tools: ['live tools'], system: 'live system' } });
   const signal = new AbortController().signal;
   const ctx = {
     model: { provider: 'p', id: 'm-1', maxTokens: 64000, contextWindow: 200000 },
-    sessionManager: { buildSessionProjection: () => ({ messages: [{ role: 'user', content: 'hi' }] }), getSessionId: () => 'session-1' },
+    sessionManager: { buildSessionProjection: () => ({ entries: session.entries, messages: session.entries.flatMap((e) => e.messages) }), getLeafId: () => session.entries.at(-1).sourceEntry.id, getEntries: () => [], getSessionId: () => 'session-1' },
+    cwd: import.meta.dirname,
+    hasUI: false,
     modelRegistry: { streamSimple: (...args) => { calls.push(args); return { result: async () => ({ content: [{ type: 'text', text: goodBrief }], stopReason: 'stop' }) }; } },
   };
+  before(handlers, ctx);
   // 150000 tokens used: the model's own output limit does not fit the window, and Pi alone lowers it.
   const result = await handlers.session_before_compact({ preparation: { tokensBefore: 150000 }, signal, reason: 'manual' }, ctx);
   assert.equal(calls.length, 1);
@@ -48,4 +56,39 @@ test('brief request: sent with the session\'s thinking level, and with no output
 
 test('brief request: thinking level "off" passes no reasoning', async () => {
   assert.equal((await compactAt('off')).options.reasoning, undefined);
+});
+
+// A session whose last request went out with its messages rewritten by another extension. `then` is what happened since.
+async function briefMessagesAfter(then) {
+  const session = { entries: [entry('e1', user('one')), entry('e2', user('two'))] };
+  const rewritten = [user('one, rewritten'), user('added'), user('two')];
+  const { context } = await compactAt('off', {
+    session,
+    before: (handlers, ctx) => {
+      const event = { messages: [...rewritten] };
+      assert.equal(handlers.context_with_system(event, ctx), undefined); // the session's own request stays as it is
+      assert.deepEqual(event.messages, rewritten);
+      then({ session, handlers, ctx });
+    },
+  });
+  return { rewritten, messages: context.messages.slice(0, -1) }; // without the instruction
+}
+
+test('brief request: continues the messages last sent, then what the conversation gained', async () => {
+  const { rewritten, messages } = await briefMessagesAfter(({ session }) => {
+    session.entries.push(entry('e3', user('answer')), entry('state'), entry('e4', user('result a'), user('result b')));
+  });
+  assert.deepEqual(messages, [...rewritten, user('answer'), user('result a'), user('result b')]);
+});
+
+test('brief request: built from the projection when the recorded place is gone', async () => {
+  const { messages } = await briefMessagesAfter(({ session }) => {
+    session.entries = [entry('compaction', user('summary')), entry('e3', user('three'))];
+  });
+  assert.deepEqual(messages, [user('summary'), user('three')]);
+});
+
+test('brief request: built from the projection after session_start, when nothing is recorded', async () => {
+  const { messages } = await briefMessagesAfter(({ handlers, ctx }) => { handlers.session_start({}, ctx); });
+  assert.deepEqual(messages, [user('one'), user('two')]);
 });

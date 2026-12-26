@@ -23,12 +23,12 @@
  * then ~/.pi/agent/bias-workflow.json, key `context` (see src/context/policy.mjs).
  */
 import os from "node:os";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ContextWithSystemEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { AssistantMessageComponent, convertToLlm, getMarkdownTheme, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { type Component, Container, Spacer } from "@earendil-works/pi-tui";
 // The context modules are plain ESM .mjs (tested without Pi); the extension is glue only.
 import { loadContextConfig, createContextPolicy } from "../src/context/policy.mjs";
-import { prepareBriefRequest, acceptBrief, lastCompactionSummary, livePrefixOf, modelKeyOf, promptTokensOf, recentTurns, replayAssistantTexts, userMessageText, withLivePrefix } from "../src/context/hook.mjs";
+import { prepareBriefRequest, acceptBrief, lastCompactionSummary, liveConversation, livePrefixOf, modelKeyOf, promptTokensOf, recentTurns, replayAssistantTexts, userMessageText, withLivePrefix } from "../src/context/hook.mjs";
 import { estimateTokensFromText } from "../src/context/brief.mjs";
 
 const ENTRY = "bias-workflow-context";
@@ -66,10 +66,15 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
   let livePrefix: ReturnType<typeof livePrefixOf> = null;
   pi.on("before_provider_request", (event) => { livePrefix = livePrefixOf(event.payload); });
 
+  // Message list of the session's last request, and the session's leaf when it was sent.
+  let sent: { messages: ContextWithSystemEvent["messages"]; leafId: string | null } | null = null;
+  pi.on("context_with_system", (event, ctx) => { sent = { messages: [...event.messages], leafId: ctx.sessionManager.getLeafId() }; });
+
   pi.on("session_start", (_event, ctx) => {
     policy = null;
     lastUserText = "";
     livePrefix = null;
+    sent = null;
     const p = ensurePolicy(ctx);
     // Restore the reference point from this session's records: the last compaction, the last
     // measured baseline after it, and the last measured size so growth since then is carried.
@@ -119,9 +124,9 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     const warn = (text: string) => { if (!o.signal?.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: ${text}; ${o.next}`, "warning"); };
     if (!model) { diag({ problem: "no model for the brief" }); warn("no model for the brief"); return null; }
     try {
-      // The session's own request plus the instruction: Pi's projection is the list the session's
-      // requests are built from, and the fixed prefix is the one its last request was sent with.
-      const request = prepareBriefRequest({ preparation: { previousSummary: o.previousSummary }, conversation: ctx.sessionManager.buildSessionProjection().messages });
+      // The session's own request plus the instruction: the messages and the fixed prefix are the
+      // ones its last request was sent with, followed by what the conversation gained since.
+      const request = prepareBriefRequest({ preparation: { previousSummary: o.previousSummary }, conversation: liveConversation(ctx.sessionManager.buildSessionProjection(), sent) });
       const messages = [...convertToLlm(request.messages), { role: "user" as const, content: [{ type: "text" as const, text: request.instruction }], timestamp: Date.now() }];
       diag({ stage: "request", handoff: request.handoff.kind, messages: messages.length, livePrefix: livePrefix !== null, instructionChars: request.instruction.length, model: modelKeyOf(model) });
       // Sent the way the session sends its own requests, so Pi derives the same thinking, effort and output limit.
