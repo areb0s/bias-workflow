@@ -80,6 +80,8 @@ export function harnessNote(budgetTokens: number) {
 
 // The handoff instruction, delivered as the last user message of the live conversation. The model that
 // did the work answers it with the brief as its next turn. Replaces Pi's summary prompt entirely.
+// It names the harness as its sender: it arrives with the user role, and briefs recorded the earlier
+// "Stop work" as the user's own request.
 // `previousSummary` is the compaction this conversation starts with: a brief when it has our sections,
 // otherwise another process's summary (Pi's, or a foreign extension's).
 export function briefInstructions(budgetTokens: number, previousSummary?: string) {
@@ -89,7 +91,7 @@ export function briefInstructions(budgetTokens: number, previousSummary?: string
     : missingSections(previousSummary).length
       ? 'This conversation starts with a compacted summary (in <summary>) that was written by a different process and is NOT a brief. Use it for state, decisions and pointers, and select from it what the next work still needs.'
       : 'This conversation starts with your previous brief (the compacted summary in <summary>). Everything in it is re-selected from scratch: keep what the next work still needs, drop finished or superseded items.';
-  return `Stop work. Write only a handoff BRIEF for yourself; do not call tools and do not run commands. This conversation will reset to the system prompt plus this brief, and nothing else from it survives. The context that starts from the brief is also small: once about ${tokens} tokens of new content (roughly ${chars} characters of everything read, written and thought) have been added, it is reset the same way, and whatever was only read is gone. Files on disk, run directories and bias-memory memories stay available after the reset and can be read again; anything you know only from this conversation must be in the brief or pointed to by it.
+  return `The harness sent this message automatically; the user did not write it and has not changed the request. The context is about to be cleared, and your work continues right away from the brief you write now. In this reply, write only that handoff BRIEF for yourself; do not call tools and do not run commands. This conversation will reset to the system prompt plus this brief, and nothing else from it survives. The context that starts from the brief is also small: once about ${tokens} tokens of new content (roughly ${chars} characters of everything read, written and thought) have been added, it is reset the same way, and whatever was only read is gone. Files on disk, run directories and bias-memory memories stay available after the reset and can be read again; anything you know only from this conversation must be in the brief or pointed to by it.
 
 Write a brief for the next unit of work, not a summary of what happened. You wrote the assistant turns above: record what you are doing, what you intend, and your next steps as they are, not as a reconstruction.
 
