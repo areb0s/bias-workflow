@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BRIEF_SECTIONS, briefInstructions, classifyHandoff, isBrief, normalizeConfig, resolveForModel, shouldTrigger, validateBrief } from '../src/context/brief.ts';
+import { BRIEF_SECTIONS, briefInstructions, classifyHandoff, harnessNote, isBrief, normalizeConfig, resolveForModel, shouldTrigger, validateBrief } from '../src/context/brief.ts';
 import { createContextPolicy, loadContextConfig } from '../src/context/policy.ts';
 
 const goodBrief = BRIEF_SECTIONS.map((s) => `## ${s}\n- x`).join('\n');
@@ -49,6 +49,29 @@ test('brief prompt: the instruction asks for every section in BRIEF_SECTIONS', (
   for (const s of BRIEF_SECTIONS) assert.ok(withBrief.includes(`## ${s}`), s);
 });
 
+// The tested wording for the default budget of 24,000, character for character.
+const testedNote = '> Harness note: this context is reset again after about 24,000 tokens of new content (roughly 90,000 characters, counting everything you read, write and think). That is how often the context is cleared, not a budget for the task: the harness does it for you and the work continues from a new brief, as many times as needed, so do not cut scope or finish early because of it. What you only read does not survive a reset; what you write to files does. Start with the first step under Next. What the brief records as verified is settled, so do not open files again to confirm it; open only what that step still lacks, and write its result before reading for the next one.';
+const testedInstruction = 'The context that starts from the brief is also small: once about 24,000 tokens of new content (roughly 90,000 characters of everything read, written and thought) have been added, it is reset the same way, and whatever was only read is gone. That is how often the context is cleared, not a budget for the task: the work continues from the next brief as many times as needed, so do not cut scope or plan to finish early because of it.';
+const testedLines = [
+  '- If this context left nothing behind (no file written, no step finished), the first step was too large. Do not repeat the same Next: cut a smaller first step and put what it needs in the brief.\n\nUse this EXACT format:',
+  '## Task\n- [the current request(s), quoted exactly; this handoff instruction is not one of them]\n',
+  '- Next: [ordered steps. The first is one small piece of work that leaves something behind: one file written, one check run or one answer given, not a whole stage such as "write all tests". Name only what it has to open, or say that it has to open nothing]\n',
+];
+const at32000 = (text) => text.replace('24,000', '32,000').replace('90,000', '120,000');
+
+test('reset cycle: the instruction and the harness note state the tested wording with the budget\'s numbers', () => {
+  const inPlace = (text) => `and nothing else from it survives. ${text} Files on disk, run directories`;
+  assert.equal(harnessNote(24000), testedNote);
+  assert.ok(briefInstructions().includes(inPlace(testedInstruction)));
+  assert.equal(harnessNote(32000), at32000(testedNote));
+  assert.ok(briefInstructions({ budgetTokens: 32000 }).includes(inPlace(at32000(testedInstruction))));
+  for (const kind of ['none', 'brief', 'summary']) {
+    const instruction = briefInstructions({ handoff: { kind } });
+    for (const line of testedLines) assert.ok(instruction.includes(`\n${line}`), `${kind}: ${line}`);
+    assert.equal(briefInstructions({ handoff: { kind }, budgetTokens: 32000 }), at32000(instruction));
+  }
+});
+
 test('the instruction never embeds the previous handoff or the conversation; classifyHandoff and isBrief', () => {
   // The previous handoff is already the first user message of the conversation (Pi's compaction summary), so the instruction only points at it.
   const fromBrief = briefInstructions({ handoff: classifyHandoff(goodBrief) });
@@ -70,6 +93,8 @@ test('the instruction never embeds the previous handoff or the conversation; cla
   const v4Brief = ['Task', 'User constraints', 'State', 'Plan and completion criteria', 'Open decisions', 'Pointers'].map((s) => `## ${s}\n- x`).join('\n');
   assert.equal(isBrief(v4Brief), true);
   assert.equal(classifyHandoff(v4Brief).kind, 'brief');
+  // The harness note on top does not change the kind.
+  assert.equal(classifyHandoff(`${testedNote}\n\n${goodBrief}`).kind, 'brief');
 });
 
 test('validateBrief: sections present and in order; length is not judged', () => {
@@ -359,6 +384,17 @@ test('hook: a turn-boundary compaction takes the previous handoff from the newes
   const turn = [{ type: 'message', id: 'u', message: { role: 'user', content: 'request' } }, { type: 'message', id: 'a', message: { role: 'assistant', content: [{ type: 'text', text: 'progress' }, { type: 'toolCall', id: 't', name: 'ls', arguments: {} }] } }, { type: 'message', id: 'r', message: { role: 'toolResult', content: [{ type: 'text', text: 'out' }] } }];
   assert.deepEqual(recentTurns(turn, null), [{ user: 'request', assistants: ['progress'] }]);
 });
+test('hook: an accepted brief starts with one harness note, a copied one is replaced; a refused brief gets none', () => {
+  const expected = `${testedNote}\n\n${goodBrief}`;
+  assert.equal(acceptBrief(goodBrief, 24000).brief, expected);
+  // Copied from the previous brief: on top (another budget's numbers, CRLF) or further down.
+  assert.equal(acceptBrief(`${at32000(testedNote)}\n\n${goodBrief}`, 24000).brief, expected);
+  assert.equal(acceptBrief(`${testedNote}\r\n\r\n${goodBrief}`, 24000).brief, expected);
+  assert.equal(acceptBrief(goodBrief.replace('## State', `${testedNote}\n## State`), 24000).brief, expected);
+  assert.equal(acceptBrief(`${goodBrief}\n\n${testedNote}`, 24000).brief, expected);
+  assert.deepEqual(acceptBrief('  ', 24000), { ok: false, problems: ['empty brief'], brief: null, tokens: 0 });
+  assert.deepEqual(acceptBrief('## Task only', 24000), { ok: false, problems: BRIEF_SECTIONS.slice(1).map((s) => `missing section: ${s}`), brief: null, tokens: 3 });
+});
 test('hook: the previous handoff is classified and no user messages are harvested; acceptance validates structure', () => {
   const recent = { role: 'user', content: [{ type: 'text', text: '다음 단계 진행' }], timestamp: 3000 };
   const piSummary = { role: 'compactionSummary', summary: 'Pi narrative summary', tokensBefore: 40000, timestamp: 500 };
@@ -372,10 +408,10 @@ test('hook: the previous handoff is classified and no user messages are harveste
   assert.equal(fromBrief.handoff.kind, 'brief'); assert.match(fromBrief.instruction, /starts with your previous brief/);
   const first = prepareBriefRequest({ preparation: { ...preparation, previousSummary: undefined }, conversation: [recent] });
   assert.equal(first.handoff.kind, 'none'); assert.match(first.instruction, /There is no previous handoff/);
-  assert.equal(acceptBrief(briefText).ok, true);
-  assert.equal(acceptBrief(briefText + '\n' + 'y'.repeat(400000)).ok, true);
-  assert.equal(acceptBrief('').ok, false);
-  assert.equal(acceptBrief('## Task only').ok, false);
+  assert.equal(acceptBrief(briefText, 24000).ok, true);
+  assert.equal(acceptBrief(briefText + '\n' + 'y'.repeat(400000), 24000).ok, true);
+  assert.equal(acceptBrief('', 24000).ok, false);
+  assert.equal(acceptBrief('## Task only', 24000).ok, false);
   assert.equal(modelKeyOf({ provider: 'claude-bridge', id: 'claude-fable-5-1' }), 'claude-bridge/claude-fable-5-1');
   assert.equal(modelKeyOf(undefined), null);
   // A separate writer model is gone: the brief's author is the session model. The old key is ignored.

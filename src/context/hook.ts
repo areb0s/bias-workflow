@@ -2,7 +2,7 @@
 // supplies the preparation, the session's conversation and the model call; this file decides what to
 // ask and whether to accept the answer.
 import type { CompactionEntry, ContextWithSystemEvent, ExtensionContext, SessionBeforeCompactEvent, SessionEntry, SessionMessageEntry, SessionProjection } from '@earendil-works/pi-coding-agent';
-import { briefInstructions, classifyHandoff, validateBrief } from './brief.ts';
+import { briefInstructions, classifyHandoff, harnessNote, validateBrief } from './brief.ts';
 
 type Messages = ContextWithSystemEvent['messages'];
 
@@ -31,9 +31,9 @@ export const modelKeyOf = (model: ExtensionContext['model']) => (model ? `${mode
 // `instruction` is the user message appended after the conversation. The new context is the brief
 // alone: no earlier message is carried (firstKeptEntryId null for Pi). The baseline after a
 // compaction is the fixed prefix plus the brief.
-export function prepareBriefRequest({ preparation, conversation }: { preparation: Pick<SessionBeforeCompactEvent['preparation'], 'previousSummary'>; conversation: Messages }) {
+export function prepareBriefRequest({ preparation, conversation, budgetTokens }: { preparation: Pick<SessionBeforeCompactEvent['preparation'], 'previousSummary'>; conversation: Messages; budgetTokens?: number }) {
   const handoff = classifyHandoff(preparation.previousSummary);
-  return { messages: [...conversation], instruction: briefInstructions({ handoff }), handoff, firstKeptEntryId: null };
+  return { messages: [...conversation], instruction: briefInstructions({ handoff, budgetTokens }), handoff, firstKeptEntryId: null };
 }
 
 // The conversation the brief continues: the message list the session last sent, then what the
@@ -79,11 +79,13 @@ export function withLivePrefix(payload: unknown, live: ReturnType<typeof livePre
 }
 
 // Accept or refuse a generated brief. A refused brief cancels the compaction (see the extension).
-export function acceptBrief(text: string) {
+// An accepted one gets the harness note on top, in place of any the model copied from the previous brief.
+export function acceptBrief(text: string, budgetTokens: number) {
   const trimmed = (text ?? '').trim();
   if (!trimmed) return { ok: false, problems: ['empty brief'], brief: null, tokens: 0 };
   const check = validateBrief(trimmed);
-  return { ok: check.ok, problems: check.problems, brief: check.ok ? trimmed : null, tokens: check.tokens };
+  const brief = check.ok ? `${harnessNote(budgetTokens)}\n\n${trimmed.replace(/^> Harness note:.*\n?/gm, '').trim()}` : null;
+  return { ok: check.ok, problems: check.problems, brief, tokens: check.tokens };
 }
 
 // Provider-counted size of a request: everything the model read. Excludes the response.

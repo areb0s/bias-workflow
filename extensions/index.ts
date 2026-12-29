@@ -3,7 +3,7 @@
  * (skills/bias-workflow/SKILL.md); this extension registers no tool and no command.
  *
  * Context policy: replaces Pi's accumulating compaction summary with a brief for the next unit
- * of work (src/context/brief.ts, prompt v5), triggered by an absolute token budget on growth since
+ * of work (src/context/brief.ts, prompt v7), triggered by an absolute token budget on growth since
  * the measured baseline (default 24K, per-model overrides). The budget is checked after every
  * turn: in the middle of a request (tool results in, next model call ahead) the brief is written
  * at the turn boundary and the run continues from it; at the end of a request Pi's compaction is
@@ -123,16 +123,17 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     const warn = (text: string) => { if (!o.signal?.aborted && ctx.hasUI) ctx.ui.notify(`bias-workflow: ${text}; ${o.next}`, "warning"); };
     if (!model) { diag({ problem: "no model for the brief" }); warn("no model for the brief"); return null; }
     try {
+      const { budgetTokens } = ensurePolicy(ctx).resolved;
       // The session's own request plus the instruction: the messages and the fixed prefix are the
       // ones its last request was sent with, followed by what the conversation gained since.
-      const request = prepareBriefRequest({ preparation: { previousSummary: o.previousSummary }, conversation: liveConversation(ctx.sessionManager.buildSessionProjection(), sent) });
+      const request = prepareBriefRequest({ preparation: { previousSummary: o.previousSummary }, conversation: liveConversation(ctx.sessionManager.buildSessionProjection(), sent), budgetTokens });
       const messages = [...convertToLlm(request.messages), { role: "user" as const, content: [{ type: "text" as const, text: request.instruction }], timestamp: Date.now() }];
       diag({ stage: "request", handoff: request.handoff.kind, messages: messages.length, livePrefix: livePrefix !== null, instructionChars: request.instruction.length, model: modelKeyOf(model) });
       // Sent the way the session sends its own requests, so Pi derives the same thinking, effort and output limit.
       const level = pi.getThinkingLevel();
       const response = await ctx.modelRegistry.streamSimple(model, { messages }, { reasoning: level === "off" ? undefined : level, signal: o.signal, sessionId: ctx.sessionManager.getSessionId(), onPayload: (payload: unknown) => withLivePrefix(payload, livePrefix) }).result();
       const text = response.content.filter((c): c is { type: "text"; text: string } => c.type === "text").map((c) => c.text).join("\n");
-      const accepted = acceptBrief(text);
+      const accepted = acceptBrief(text, budgetTokens);
       if (!accepted.ok) { diag({ problem: "brief rejected", problems: accepted.problems, stopReason: response.stopReason, toolCalls: response.content.filter((c) => c.type === "toolCall").length, textChars: text.length, head: text.slice(0, 300), usage: response.usage ?? null }); warn(`brief rejected (${accepted.problems.join("; ")})`); return null; }
       pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, briefTokens: accepted.tokens, tokensBefore: o.tokensBefore, reason: o.reason, model: modelKeyOf(model) });
       // Null makes a compaction that keeps no preceding entries.

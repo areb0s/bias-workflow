@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
-import { test } from 'node:test';
-import { BRIEF_SECTIONS } from '../src/context/brief.ts';
+import os from 'node:os';
+import path from 'node:path';
+import { after, test } from 'node:test';
+import { BRIEF_SECTIONS, briefInstructions, harnessNote } from '../src/context/brief.ts';
 
 // The repository has no node_modules: Pi's packages are replaced by the names the extension imports.
 const stubs = {
@@ -15,13 +18,26 @@ const { default: biasWorkflow } = await import('../extensions/index.ts');
 
 const goodBrief = BRIEF_SECTIONS.map((s) => `## ${s}\n- x`).join('\n');
 
+// A project directory with this context config, so that the config in the user's home is not read.
+function projectWith(context) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'bias-workflow-'));
+  after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(path.join(dir, '.pi'));
+  writeFileSync(path.join(dir, '.pi', 'bias-workflow.json'), JSON.stringify({ context }));
+  return dir;
+}
+const defaults = projectWith({});
+const override = projectWith({ modelOverrides: { 'p/m-1': { budgetTokens: 32000 } } });
+
 const user = (content) => ({ role: 'user', content });
 // An entry of Pi's session projection; state-only entries have no messages.
 const entry = (id, ...messages) => ({ sourceEntry: { id }, messages });
 
 // One compaction at the given thinking level: the arguments of the model call and what the handler returned.
-// `session.entries` is the projection, its last entry the leaf; `before` runs the session's earlier events.
-async function compactAt(thinkingLevel, { session = { entries: [entry('e1', user('hi'))] }, before = () => {} } = {}) {
+// `session.entries` is the projection, its last entry the leaf; `before` runs the session's earlier events;
+// `answer` is the model's text; `compact` fires the compaction.
+const manual = (handlers, ctx, signal) => handlers.session_before_compact({ preparation: { tokensBefore: 150000 }, signal, reason: 'manual' }, ctx);
+async function compactAt(thinkingLevel, { session = { entries: [entry('e1', user('hi'))] }, before = () => {}, cwd = defaults, answer = goodBrief, compact = manual } = {}) {
   const handlers = {}, calls = [];
   biasWorkflow({ on: (name, handler) => { handlers[name] = handler; }, appendEntry() {}, registerEntryRenderer() {}, getThinkingLevel: () => thinkingLevel });
   handlers.before_provider_request({ payload: { model: 'm-1', tools: ['live tools'], system: 'live system' } });
@@ -29,13 +45,13 @@ async function compactAt(thinkingLevel, { session = { entries: [entry('e1', user
   const ctx = {
     model: { provider: 'p', id: 'm-1', maxTokens: 64000, contextWindow: 200000 },
     sessionManager: { buildSessionProjection: () => ({ entries: session.entries, messages: session.entries.flatMap((e) => e.messages) }), getLeafId: () => session.entries.at(-1).sourceEntry.id, getEntries: () => [], getSessionId: () => 'session-1' },
-    cwd: import.meta.dirname,
+    cwd,
     hasUI: false,
-    modelRegistry: { streamSimple: (...args) => { calls.push(args); return { result: async () => ({ content: [{ type: 'text', text: goodBrief }], stopReason: 'stop' }) }; } },
+    modelRegistry: { streamSimple: (...args) => { calls.push(args); return { result: async () => ({ content: [{ type: 'text', text: answer }], stopReason: 'stop' }) }; } },
   };
   before(handlers, ctx);
   // 150000 tokens used: the model's own output limit does not fit the window, and Pi alone lowers it.
-  const result = await handlers.session_before_compact({ preparation: { tokensBefore: 150000 }, signal, reason: 'manual' }, ctx);
+  const result = await compact(handlers, ctx, signal);
   assert.equal(calls.length, 1);
   const [model, context, options] = calls[0];
   return { ctx, signal, result, model, context, options };
@@ -51,8 +67,33 @@ test('brief request: sent with the session\'s thinking level, and with no output
   assert.equal(options.signal, signal);
   assert.equal(options.sessionId, 'session-1');
   assert.deepEqual(options.onPayload({ model: 'm-1', tools: [], system: '', thinking: 'as built' }), { model: 'm-1', tools: ['live tools'], system: 'live system', thinking: 'as built' });
-  assert.equal(result.compaction.summary, goodBrief);
+  assert.equal(result.compaction.summary, `${harnessNote(24000)}\n\n${goodBrief}`);
 });
+
+// The same compaction in the middle of a request: one turn sets the baseline, the next one grows past the budget.
+async function turnEnd(handlers, ctx) {
+  let tokens = 50000;
+  ctx.getContextUsage = () => ({ tokens });
+  ctx.sessionManager.getBranch = () => [];
+  const event = { outcome: 'completed', toolResults: [{}], entries: [] };
+  assert.equal(await handlers.turn_end(event, ctx), undefined);
+  tokens = 150000;
+  return handlers.turn_end(event, ctx);
+}
+
+for (const [name, compact, summaryOf] of [
+  ['session_before_compact', manual, (result) => result.compaction.summary],
+  ['turn_end', turnEnd, (result) => result.entries.find((e) => e.type === 'compaction').summary],
+]) {
+  test(`${name}: the instruction and the one harness note on the summary state the model's budget`, async () => {
+    for (const [cwd, budgetTokens] of [[defaults, 24000], [override, 32000]]) {
+      // The model copied the previous brief's note into its answer.
+      const { result, context } = await compactAt('off', { cwd, compact, answer: `${harnessNote(48000)}\n\n${goodBrief}` });
+      assert.equal(context.messages.at(-1).content[0].text, briefInstructions({ budgetTokens }));
+      assert.equal(summaryOf(result), `${harnessNote(budgetTokens)}\n\n${goodBrief}`);
+    }
+  });
+}
 
 test('brief request: thinking level "off" passes no reasoning', async () => {
   assert.equal((await compactAt('off')).options.reasoning, undefined);
