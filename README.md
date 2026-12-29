@@ -13,9 +13,9 @@ A pi package with two parts.
 | `skills/bias-workflow/blueprint.md` | How to settle the design before implementing: the model sketches two shapes and picks one, and candidates compete only when the design is large or contested; read only when a change crosses function boundaries or moves ownership |
 | `skills/bias-workflow/parallel.md` | How to hand the implementation to one subagent, or run and compare parallel candidates |
 | `extensions/index.ts` | Wiring of the context policy into the session |
-| `src/context/brief.ts` | The brief prompt, its validation, the config defaults |
+| `src/context/brief.ts` | The brief instruction, its section names, the harness note, the config defaults |
 | `src/context/policy.ts` | Config lookup, budget and trigger state |
-| `src/context/hook.ts` | Builds the brief request for a compaction and decides whether to accept the answer |
+| `src/context/hook.ts` | Picks the conversation the brief continues and accepts or refuses the answer |
 | `test/context-brief.test.mjs` | Tests of the context modules |
 | `test/extension.test.mjs` | Tests of the extension's brief request, with Pi stubbed |
 | `test/skill.test.mjs` | Tests of the skill: its fixed texts and the script for parallel candidates |

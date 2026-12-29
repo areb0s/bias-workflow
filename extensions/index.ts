@@ -3,7 +3,7 @@
  * (skills/bias-workflow/SKILL.md); this extension registers no tool and no command.
  *
  * Context policy: replaces Pi's accumulating compaction summary with a brief for the next unit
- * of work (src/context/brief.ts, prompt v7), triggered by an absolute token budget on growth since
+ * of work (src/context/brief.ts), triggered by an absolute token budget on growth since
  * the measured baseline (default 24K, per-model overrides). The budget is checked after every
  * turn: in the middle of a request (tool results in, next model call ahead) the brief is written
  * at the turn boundary and the run continues from it; at the end of a request Pi's compaction is
@@ -28,8 +28,8 @@ import { AssistantMessageComponent, convertToLlm, getMarkdownTheme, UserMessageC
 import { type Component, Container, Spacer } from "@earendil-works/pi-tui";
 // The context modules are tested without Pi; the extension is glue only.
 import { loadContextConfig, createContextPolicy } from "../src/context/policy.ts";
-import { prepareBriefRequest, acceptBrief, lastCompactionSummary, liveConversation, livePrefixOf, modelKeyOf, promptTokensOf, recentTurns, replayAssistantTexts, type ReplayTurn, type SentRequest, userMessageText, withLivePrefix } from "../src/context/hook.ts";
-import { estimateTokensFromText } from "../src/context/brief.ts";
+import { acceptBrief, liveConversation, livePrefixOf, modelKeyOf, promptTokensOf, recentTurns, replayAssistantTexts, type ReplayTurn, type SentRequest, userMessageText, withLivePrefix } from "../src/context/hook.ts";
+import { briefInstructions, estimateTokensFromText } from "../src/context/brief.ts";
 
 const ENTRY = "bias-workflow-context";
 const EARLIER = "bias-workflow-earlier";
@@ -80,7 +80,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     let lastTokens: number | null = null;
     let restoredBaseline: number | null = null;
     for (const entry of ctx.sessionManager.getEntries()) {
-      if (entry.type === "compaction") { p.recordCompaction({ reason: "restored" }); restoredBaseline = null; lastTokens = null; }
+      if (entry.type === "compaction") { p.recordCompaction(); restoredBaseline = null; lastTokens = null; }
       else if (entry.type === "custom" && entry.customType === ENTRY) {
         const data = entry.data as { kind?: string; tokens?: number } | undefined;
         if (data?.kind === "baseline" && Number.isFinite(data.tokens)) { restoredBaseline = data.tokens as number; lastTokens = null; }
@@ -102,7 +102,6 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     if (m.role === "user") { lastUserText = userMessageText(m); return; }
     if (m.role !== "assistant" || !m.usage || m.stopReason === "error" || m.stopReason === "aborted") return;
     const p = ensurePolicy(ctx);
-    if (!p.state.baselineProvisional) return;
     const promptTokens = promptTokensOf(m.usage);
     if (promptTokens === null) return;
     const userMessageTokens = estimateTokensFromText(lastUserText);
@@ -114,7 +113,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
 
   // The brief call, the same for both compaction paths. Returns null when no brief was produced;
   // why is recorded in the session and shown as a warning, followed by `next` (what happens instead).
-  async function writeBrief(ctx: ExtensionContext, o: { previousSummary: string | undefined; tokensBefore: number; signal: AbortSignal | undefined; reason: string; next: string }) {
+  async function writeBrief(ctx: ExtensionContext, o: { signal: AbortSignal | undefined; reason: string; next: string }) {
     // The author of the brief is the model that did the work: the session model, continuing its own
     // conversation. A separate writer model is not an option.
     const model = ctx.model;
@@ -126,18 +125,15 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
       const { budgetTokens } = ensurePolicy(ctx).resolved;
       // The session's own request plus the instruction: the messages and the fixed prefix are the
       // ones its last request was sent with, followed by what the conversation gained since.
-      const request = prepareBriefRequest({ preparation: { previousSummary: o.previousSummary }, conversation: liveConversation(ctx.sessionManager.buildSessionProjection(), sent), budgetTokens });
-      const messages = [...convertToLlm(request.messages), { role: "user" as const, content: [{ type: "text" as const, text: request.instruction }], timestamp: Date.now() }];
-      diag({ stage: "request", handoff: request.handoff.kind, messages: messages.length, livePrefix: livePrefix !== null, instructionChars: request.instruction.length, model: modelKeyOf(model) });
+      const previous = ctx.sessionManager.getBranch().findLast((e) => e.type === "compaction");
+      const messages = [...convertToLlm(liveConversation(ctx.sessionManager.buildSessionProjection(), sent)), { role: "user" as const, content: [{ type: "text" as const, text: briefInstructions(budgetTokens, previous?.summary) }], timestamp: Date.now() }];
       // Sent the way the session sends its own requests, so Pi derives the same thinking, effort and output limit.
       const level = pi.getThinkingLevel();
       const response = await ctx.modelRegistry.streamSimple(model, { messages }, { reasoning: level === "off" ? undefined : level, signal: o.signal, sessionId: ctx.sessionManager.getSessionId(), onPayload: (payload: unknown) => withLivePrefix(payload, livePrefix) }).result();
       const text = response.content.filter((c): c is { type: "text"; text: string } => c.type === "text").map((c) => c.text).join("\n");
       const accepted = acceptBrief(text, budgetTokens);
-      if (!accepted.ok) { diag({ problem: "brief rejected", problems: accepted.problems, stopReason: response.stopReason, toolCalls: response.content.filter((c) => c.type === "toolCall").length, textChars: text.length, head: text.slice(0, 300), usage: response.usage ?? null }); warn(`brief rejected (${accepted.problems.join("; ")})`); return null; }
-      pi.appendEntry(ENTRY, { kind: "brief", handoff: request.handoff.kind, briefTokens: accepted.tokens, tokensBefore: o.tokensBefore, reason: o.reason, model: modelKeyOf(model) });
-      // Null makes a compaction that keeps no preceding entries.
-      return { summary: accepted.brief!, firstKeptEntryId: request.firstKeptEntryId, usage: response.usage };
+      if (accepted.brief === null) { diag({ problem: "brief rejected", problems: accepted.problems, stopReason: response.stopReason, toolCalls: response.content.filter((c) => c.type === "toolCall").length, textChars: text.length, head: text.slice(0, 300), usage: response.usage ?? null }); warn(`brief rejected (${accepted.problems.join("; ")})`); return null; }
+      return { summary: accepted.brief, usage: response.usage };
     } catch (error) {
       diag({ problem: "brief failed", error: error instanceof Error ? `${error.message}\n${error.stack ?? ""}`.slice(0, 1200) : String(error), aborted: o.signal?.aborted ?? false });
       warn(`brief failed (${error instanceof Error ? error.message : String(error)})`);
@@ -149,18 +145,15 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
   // overflowed context included: the session stays as it was and Pi's default summary never runs.
   pi.on("session_before_compact", async (event, ctx) => {
     const { preparation, signal } = event;
-    const brief = await writeBrief(ctx, { previousSummary: preparation.previousSummary, tokensBefore: preparation.tokensBefore, signal, reason: event.reason, next: "compaction cancelled" });
+    const brief = await writeBrief(ctx, { signal, reason: event.reason, next: "compaction cancelled" });
     if (!brief) return { cancel: true };
-    // Pi records the id as given (typed as string, documented as nullable).
-    return { compaction: { summary: brief.summary, firstKeptEntryId: brief.firstKeptEntryId as unknown as string, tokensBefore: preparation.tokensBefore, usage: brief.usage } };
+    // Null keeps no preceding entries. Pi records the id as given (typed as string, documented as nullable).
+    return { compaction: { summary: brief.summary, firstKeptEntryId: null as unknown as string, tokensBefore: preparation.tokensBefore, usage: brief.usage } };
   });
 
   pi.on("session_compact", (event, ctx) => {
-    const p = ensurePolicy(ctx);
-    const reason = event.reason === "manual" ? "manual" : "over-budget";
-    p.recordCompaction({ reason });
+    ensurePolicy(ctx).recordCompaction();
     lastUserText = ""; // if the run goes on, the next request has no user message to leave out of the baseline
-    if (!event.fromExtension) pi.appendEntry(ENTRY, { kind: "default-summary", reason });
     // The entry holds copies of the text: the renderer gets the entry alone, not the session.
     // Only after a brief: Pi's default compaction keeps its own tail on screen, above the summary.
     if (!event.fromExtension) return;
@@ -204,15 +197,14 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
     try { pi.appendEntry(ENTRY, { kind: "compaction-failed", reason: event.reason, errorMessage: event.errorMessage ?? null, aborted: event.aborted, fromExtension: event.fromExtension }); } catch { /* best effort */ }
   });
 
-  // The budget check, the same at both points below: the context size when growth since the
-  // baseline is over the budget, otherwise null.
-  function overBudget(ctx: ExtensionContext): number | null {
+  // The budget check, the same at both points below: is growth since the baseline over the budget?
+  function overBudget(ctx: ExtensionContext): boolean {
     const p = ensurePolicy(ctx);
     const tokens = ctx.getContextUsage()?.tokens ?? null;
-    if (tokens === null) return null;
+    if (tokens === null) return false;
     const decision = p.onTokens({ tokens });
-    if (decision.reason === "baseline-calibrated") { try { pi.appendEntry(ENTRY, { kind: "baseline", tokens: p.state.baseline, source: "turn-end", model: modelKeyOf(ctx.model) }); } catch { /* best effort */ } }
-    return decision.trigger ? tokens : null;
+    if (decision.calibrated) { try { pi.appendEntry(ENTRY, { kind: "baseline", tokens: p.state.baseline, source: "turn-end", model: modelKeyOf(ctx.model) }); } catch { /* best effort */ } }
+    return decision.trigger;
   }
 
   // In the middle of a request: tool results are in and the next model call is ahead. `ctx.compact()`
@@ -222,22 +214,20 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
   // returned: the run continues as it was and the next turn checks again.
   pi.on("turn_end", async (event, ctx) => {
     if (event.outcome !== "completed" || event.toolResults.length === 0) return;
-    const tokens = overBudget(ctx);
-    if (tokens === null) return;
-    const branch = ctx.sessionManager.getBranch();
-    const brief = await writeBrief(ctx, { previousSummary: lastCompactionSummary(branch), tokensBefore: tokens, signal: ctx.signal, reason: "turn-end", next: "work continues without a compaction" });
+    if (!overBudget(ctx)) return;
+    const brief = await writeBrief(ctx, { signal: ctx.signal, reason: "turn-end", next: "work continues without a compaction" });
     if (!brief) return;
-    ensurePolicy(ctx).recordCompaction({ reason: "over-budget" });
+    ensurePolicy(ctx).recordCompaction();
     lastUserText = ""; // the next request has no user message to leave out of the baseline
     let turns: ReturnType<typeof recentTurns> = [];
-    try { turns = recentTurns(branch, null); } catch { /* display only */ }
-    return { entries: [...event.entries, { type: "compaction" as const, summary: brief.summary, firstKeptEntryId: brief.firstKeptEntryId, usage: brief.usage }, ...(turns.length ? [{ type: "custom" as const, customType: EARLIER, data: { turns } }] : [])] };
+    try { turns = recentTurns(ctx.sessionManager.getBranch(), null); } catch { /* display only */ }
+    return { entries: [...event.entries, { type: "compaction" as const, summary: brief.summary, firstKeptEntryId: null, usage: brief.usage }, ...(turns.length ? [{ type: "custom" as const, customType: EARLIER, data: { turns } }] : [])] };
   });
 
   // At the end of a request (the last turn has no tool results): Pi's own compaction, which asks
   // `session_before_compact` above for the brief.
   pi.on("agent_settled", (_event, ctx) => {
     if (!ctx.isIdle()) return;
-    if (overBudget(ctx) !== null) ctx.compact();
+    if (overBudget(ctx)) ctx.compact();
   });
 }

@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BRIEF_SECTIONS, briefInstructions, classifyHandoff, harnessNote, isBrief, normalizeConfig, resolveForModel, shouldTrigger, validateBrief } from '../src/context/brief.ts';
+import { BRIEF_SECTIONS, briefInstructions, harnessNote, normalizeConfig, resolveForModel } from '../src/context/brief.ts';
 import { createContextPolicy, loadContextConfig } from '../src/context/policy.ts';
 
 const goodBrief = BRIEF_SECTIONS.map((s) => `## ${s}\n- x`).join('\n');
+
+test('briefInstructions: says whether the conversation starts with nothing, our brief or another summary', () => {
+  const rule = (previousSummary) => briefInstructions(24000, previousSummary).match(/^- (There is no previous handoff|This conversation starts with .*? (?=\())/m)?.[1];
+  const none = 'There is no previous handoff', brief = 'This conversation starts with your previous brief ', summary = 'This conversation starts with a compacted summary ';
+  for (const [previousSummary, expected] of [
+    [undefined, none], ['  ', none],
+    [goodBrief, brief], [`${harnessNote(24000)}\n\n${goodBrief}`, brief],
+    ['## Goal\n- x', summary], [goodBrief.replace('## Pointers', '## Files'), summary],
+  ]) assert.equal(rule(previousSummary), expected);
+});
 
 test('normalizeConfig: overrides and validation; keys of removed settings are not errors', () => {
   const { config, problems } = normalizeConfig({ budgetTokens: 60000, modelOverrides: { 'a/b': { budgetTokens: 24000 } } });
@@ -27,31 +37,17 @@ test('normalizeConfig: overrides and validation; keys of removed settings are no
 
 test('resolveForModel: absolute budget, per-model override wins, no window bound', () => {
   const { config } = normalizeConfig({ modelOverrides: { 'claude-bridge/claude-fable-5-1': { budgetTokens: 60000 } } });
-  assert.deepEqual(resolveForModel(config, 'claude-bridge/claude-fable-5-1'), { modelKey: 'claude-bridge/claude-fable-5-1', budgetTokens: 60000 });
-  assert.deepEqual(resolveForModel(config, 'openai-codex/gpt-6.1-sol'), { modelKey: 'openai-codex/gpt-6.1-sol', budgetTokens: 24000 });
-});
-
-test('shouldTrigger: growth over the baseline is the only trigger', () => {
-  const base = { budgetTokens: 48000 };
-  // No baseline yet: nothing triggers, whatever the size.
-  assert.equal(shouldTrigger({ ...base, tokens: 100000 }).trigger, false);
-  assert.equal(shouldTrigger({ ...base, tokens: 10000000 }).trigger, false);
-  assert.equal(shouldTrigger({ ...base, tokens: 90000, baseline: 45000 }).reason, 'under-budget');
-  const over = shouldTrigger({ ...base, tokens: 93001, baseline: 45000 });
-  assert.equal(over.trigger, true);
-  assert.equal(over.reason, 'over-budget');
-  assert.equal(over.growth, 48001);
-  assert.equal(shouldTrigger({ ...base, tokens: NaN, baseline: 1 }).reason, 'unknown-size');
+  assert.deepEqual(resolveForModel(config, 'claude-bridge/claude-fable-5-1'), { budgetTokens: 60000 });
+  assert.deepEqual(resolveForModel(config, 'openai-codex/gpt-6.1-sol'), { budgetTokens: 24000 });
 });
 
 test('brief prompt: the instruction asks for every section in BRIEF_SECTIONS', () => {
-  const withBrief = briefInstructions({ handoff: { kind: 'brief', text: goodBrief } });
-  for (const s of BRIEF_SECTIONS) assert.ok(withBrief.includes(`## ${s}`), s);
+  for (const s of BRIEF_SECTIONS) assert.ok(briefInstructions(24000).includes(`## ${s}`), s);
 });
 
 // The tested wording for the default budget of 24,000, character for character.
-const testedNote = '> Harness note: this context is reset again after about 24,000 tokens of new content (roughly 90,000 characters, counting everything you read, write and think). That is how often the context is cleared, not a budget for the task: the harness does it for you and the work continues from a new brief, as many times as needed, so do not cut scope or finish early because of it. What you only read does not survive a reset; what you write to files does. Start with the first step under Next. What the brief records as verified is settled, so do not open files again to confirm it; open only what that step still lacks, and write its result before reading for the next one.';
-const testedInstruction = 'The context that starts from the brief is also small: once about 24,000 tokens of new content (roughly 90,000 characters of everything read, written and thought) have been added, it is reset the same way, and whatever was only read is gone. That is how often the context is cleared, not a budget for the task: the work continues from the next brief as many times as needed, so do not cut scope or plan to finish early because of it.';
+const testedNote = '> Harness note: this context is reset again after about 24,000 tokens of new content (roughly 90,000 characters, counting everything you read, write and think). What you only read does not survive that reset; what you write to files does. Start with the first step under Next. Open only what that step still lacks, and write its result before reading for the next one.';
+const testedInstruction = 'The context that starts from the brief is also small: once about 24,000 tokens of new content (roughly 90,000 characters of everything read, written and thought) have been added, it is reset the same way, and whatever was only read is gone.';
 const testedLines = [
   '- If this context left nothing behind (no file written, no step finished), the first step was too large. Do not repeat the same Next: cut a smaller first step and put what it needs in the brief.\n\nUse this EXACT format:',
   '## Task\n- [the current request(s), quoted exactly; this handoff instruction is not one of them]\n',
@@ -62,66 +58,33 @@ const at32000 = (text) => text.replace('24,000', '32,000').replace('90,000', '12
 test('reset cycle: the instruction and the harness note state the tested wording with the budget\'s numbers', () => {
   const inPlace = (text) => `and nothing else from it survives. ${text} Files on disk, run directories`;
   assert.equal(harnessNote(24000), testedNote);
-  assert.ok(briefInstructions().includes(inPlace(testedInstruction)));
+  const instruction = briefInstructions(24000);
+  assert.ok(instruction.includes(inPlace(testedInstruction)));
+  for (const line of testedLines) assert.ok(instruction.includes(`\n${line}`), line);
   assert.equal(harnessNote(32000), at32000(testedNote));
-  assert.ok(briefInstructions({ budgetTokens: 32000 }).includes(inPlace(at32000(testedInstruction))));
-  for (const kind of ['none', 'brief', 'summary']) {
-    const instruction = briefInstructions({ handoff: { kind } });
-    for (const line of testedLines) assert.ok(instruction.includes(`\n${line}`), `${kind}: ${line}`);
-    assert.equal(briefInstructions({ handoff: { kind }, budgetTokens: 32000 }), at32000(instruction));
-  }
+  assert.equal(briefInstructions(32000), at32000(instruction));
 });
 
-test('the instruction never embeds the previous handoff or the conversation; classifyHandoff and isBrief', () => {
-  // The previous handoff is already the first user message of the conversation (Pi's compaction summary), so the instruction only points at it.
-  const fromBrief = briefInstructions({ handoff: classifyHandoff(goodBrief) });
-  assert.match(fromBrief, /^Stop work\./);
-  assert.match(fromBrief, /This conversation starts with your previous brief \(the compacted summary in <summary>\)/);
-  assert.equal(fromBrief.includes(goodBrief), false);
-  const fromSummary = briefInstructions({ handoff: classifyHandoff('Pi narrative summary') });
-  assert.match(fromSummary, /^Stop work\./);
-  assert.match(fromSummary, /starts with a compacted summary \(in <summary>\) that was written by a different process and is NOT a brief/);
-  assert.doesNotMatch(fromSummary, /Pi narrative summary|<conversation>|<user-messages|<previous-/);
-  const fresh = briefInstructions();
-  assert.match(fresh, /^Stop work\./);
-  assert.match(fresh, /There is no previous handoff/);
-  assert.doesNotMatch(fresh, /<summary>|<previous-/);
-  assert.deepEqual(classifyHandoff('   '), { kind: 'none', text: null });
-  assert.equal(isBrief(goodBrief), true);
-  assert.equal(isBrief('## Task\n## Plan and completion criteria\n## State\n## Open decisions\n## Pointers'), false);
-  // A brief written under v4 carries one more section and is still a brief, not a foreign summary.
-  const v4Brief = ['Task', 'User constraints', 'State', 'Plan and completion criteria', 'Open decisions', 'Pointers'].map((s) => `## ${s}\n- x`).join('\n');
-  assert.equal(isBrief(v4Brief), true);
-  assert.equal(classifyHandoff(v4Brief).kind, 'brief');
-  // The harness note on top does not change the kind.
-  assert.equal(classifyHandoff(`${testedNote}\n\n${goodBrief}`).kind, 'brief');
-});
-
-test('validateBrief: sections present and in order; length is not judged', () => {
-  assert.equal(validateBrief(goodBrief).ok, true);
-  const missing = validateBrief('## Task\n- x');
-  assert.equal(missing.ok, false);
-  assert.ok(missing.problems.some((p) => p.includes('missing section: State')));
-  // Length is not a reason to reject; the estimate is still reported.
-  const huge = validateBrief(goodBrief + '\n' + 'y'.repeat(400000));
-  assert.equal(huge.ok, true);
-  assert.equal(huge.tokens > 100000, true);
-  assert.equal(validateBrief('   ').ok, false);
-  // A heading counts only at the start of a line: a body sentence that mentions a later heading does not
-  // put the sections out of order, and a heading that appears only inside a sentence is still missing.
+test('acceptBrief: every section present; length and order are not judged', () => {
+  const problemsOf = (text) => acceptBrief(text, 24000).problems;
+  assert.deepEqual(problemsOf(goodBrief), []);
+  assert.deepEqual(problemsOf('## Task\n- x'), BRIEF_SECTIONS.slice(1).map((s) => `missing section: ${s}`));
+  assert.deepEqual(problemsOf(goodBrief + '\n' + 'y'.repeat(400000)), []);
+  assert.deepEqual(acceptBrief('   ', 24000), { brief: null, problems: ['empty brief'] });
+  // A section of an earlier brief format does not make the brief unusable.
+  assert.deepEqual(problemsOf(goodBrief.replace('## State', '## User constraints\n- x\n## State')), []);
+  // Headings quoted in a sentence or in a block do not reject the brief.
   const quoting = goodBrief.replace('## State\n', '## State\n- Note: the last heading is "## Pointers" and comes after "## Open decisions".\n');
   assert.notEqual(quoting, goodBrief);
-  assert.deepEqual(validateBrief(quoting).problems, []);
-  assert.equal(isBrief(quoting), true);
-  // A heading repeated on a line of its own (a quoted block) before its real place does not reject the brief either.
+  assert.deepEqual(problemsOf(quoting), []);
   const fenced = goodBrief.replace('## Task\n', '## Task\n```\n## Pointers\n## State\n```\n');
   assert.notEqual(fenced, goodBrief);
-  assert.deepEqual(validateBrief(fenced).problems, []);
-  assert.equal(isBrief(fenced), true);
-  // Real headings in the wrong order are still reported as such.
-  assert.deepEqual(validateBrief('## Task\n## Plan and completion criteria\n## State\n## Open decisions\n## Pointers').problems, ['section out of order: Plan and completion criteria']);
-  const inline = validateBrief('## Task\n- x\n## State\n- the rest: ## Plan and completion criteria, ## Open decisions, ## Pointers');
-  assert.deepEqual(inline.problems, ['missing section: Plan and completion criteria', 'missing section: Open decisions', 'missing section: Pointers']);
+  assert.deepEqual(problemsOf(fenced), []);
+  // Nothing is missing from a brief with its sections in another order.
+  const reordered = '## Task\n## Plan and completion criteria\n## State\n## Open decisions\n## Pointers';
+  assert.deepEqual(acceptBrief(reordered, 24000), { brief: `${harnessNote(24000)}\n\n${reordered}`, problems: [] });
+  // A heading counts only at the start of a line.
+  assert.deepEqual(problemsOf('## Task\n- x\n## State\n- the rest: ## Plan and completion criteria, ## Open decisions, ## Pointers'), ['missing section: Plan and completion criteria', 'missing section: Open decisions', 'missing section: Pointers']);
 });
 
 test('createContextPolicy: the budget is growth since a measured baseline, so the fixed prefix never counts', () => {
@@ -129,26 +92,25 @@ test('createContextPolicy: the budget is growth since a measured baseline, so th
   // The live session that looped: ~30-50K of fixed prefix behind claude-bridge, 69-75K total right after each compaction.
   const p = createContextPolicy(config, { modelKey: 'x/y' });
   // Session start: the first measurement is the baseline (prefix + first turn), no trigger.
-  assert.equal(p.onTokens({ tokens: 60000 }).reason, 'baseline-calibrated');
-  assert.equal(p.onTokens({ tokens: 100000 }).reason, 'under-budget');
+  assert.equal(p.onTokens({ tokens: 60000 }).calibrated, true);
+  assert.equal(p.onTokens({ tokens: 100000 }).trigger, false);
   assert.equal(p.onTokens({ tokens: 108001 }).trigger, true);
-  p.recordCompaction({});
-  assert.equal(p.state.lastReason, 'over-budget');
+  p.recordCompaction();
   assert.equal(p.state.baselineProvisional, true);
-  assert.equal(p.onTokens({ tokens: 75000 }).reason, 'baseline-calibrated');
+  assert.equal(p.onTokens({ tokens: 75000 }).calibrated, true);
   assert.equal(p.state.baseline, 75000);
   // 75K total right after the compaction is 0 growth: far under budget even though it is above 48K in absolute terms.
-  assert.equal(p.onTokens({ tokens: 75000 }).reason, 'under-budget');
-  assert.equal(p.onTokens({ tokens: 100000 }).reason, 'under-budget');
+  assert.equal(p.onTokens({ tokens: 75000 }).trigger, false);
+  assert.equal(p.onTokens({ tokens: 100000 }).trigger, false);
   assert.equal(p.onTokens({ tokens: 75000 + 48001 }).trigger, true);
-  p.recordCompaction({});
-  assert.equal(p.onTokens({ tokens: 75000 }).reason, 'baseline-calibrated');
+  p.recordCompaction();
+  assert.equal(p.onTokens({ tokens: 75000 }).calibrated, true);
   // A model switch changes the prefix: the baseline is re-measured, not reused (no growth to carry here).
   p.setModel('x/other');
   assert.equal(p.state.baselineProvisional, true);
   assert.equal(p.state.carriedGrowth, 0);
-  assert.equal(p.onTokens({ tokens: 40000 }).reason, 'baseline-calibrated');
-  assert.equal(p.onTokens({ tokens: 88000 }).reason, 'under-budget');
+  assert.equal(p.onTokens({ tokens: 40000 }).calibrated, true);
+  assert.equal(p.onTokens({ tokens: 88000 }).trigger, false);
   assert.equal(p.onTokens({ tokens: 88001 }).trigger, true);
   // Same model again: baseline kept.
   p.setModel('x/other');
@@ -158,22 +120,19 @@ test('createContextPolicy: the budget is growth since a measured baseline, so th
 test('createContextPolicy: first-response measurement excludes the user message and the first turn; growth is carried across a model switch and a restart', () => {
   const { config } = normalizeConfig({ budgetTokens: 48000 });
   const p = createContextPolicy(config, { modelKey: 'x/y' });
-  p.recordCompaction({ reason: 'manual' });
-  assert.equal(p.state.lastReason, 'manual');
+  p.recordCompaction();
   // Provider counted 69,000 for the first request: prefix + brief + kept + a 1,000-token user message.
   assert.equal(p.onFirstResponse({ promptTokens: 69000, userMessageTokens: 1000 }), 68000);
-  assert.equal(p.state.baselineSource, 'first-response');
   assert.equal(p.onFirstResponse({ promptTokens: 90000 }), null); // later responses do not move it
   // The whole first turn (user message, tool output, response) counts as growth: 75.5K at turn end = 7.5K.
-  assert.equal(p.onTokens({ tokens: 75500 }).reason, 'under-budget');
-  assert.equal(p.onTokens({ tokens: 75500 }).growth, 7500);
+  assert.equal(p.onTokens({ tokens: 75500 }).trigger, false);
   assert.equal(p.onTokens({ tokens: 68000 + 48001 }).trigger, true);
   // Model switch at 100K (32K of growth): the new provider counts 140K for its first request.
   p.onTokens({ tokens: 100000 });
   p.setModel('x/other');
   assert.equal(p.state.carriedGrowth, 32000);
   assert.equal(p.onFirstResponse({ promptTokens: 140000, userMessageTokens: 500 }), 140000 - 500 - 32000);
-  assert.equal(p.onTokens({ tokens: 140000 + 15000 }).reason, 'under-budget'); // 32K carried + 15.5K new
+  assert.equal(p.onTokens({ tokens: 140000 + 15000 }).trigger, false); // 32K carried + 15.5K new
   assert.equal(p.onTokens({ tokens: 140000 + 16001 }).trigger, true);
   // Restart: restored baseline plus the last measured size carry the growth into the re-measurement.
   const r = createContextPolicy(config, { modelKey: 'x/y' });
@@ -185,24 +144,22 @@ test('createContextPolicy: first-response measurement excludes the user message 
   const r2 = createContextPolicy(config, { modelKey: 'x/y' });
   r2.restore({ baseline: 68000 });
   assert.equal(r2.state.carriedGrowth, 0);
-  assert.equal(r2.onTokens({ tokens: 70000 }).reason, 'baseline-calibrated');
-  assert.equal(r2.state.baselineSource, 'turn-end');
+  assert.equal(r2.onTokens({ tokens: 70000 }).calibrated, true);
 });
 
 test('createContextPolicy: growth over the budget triggers, a compaction resets the baseline, a model switch keeps the budget', () => {
   const { config } = normalizeConfig({ budgetTokens: 48000 });
   const p = createContextPolicy(config, { modelKey: 'x/y' });
   assert.equal(p.resolved.budgetTokens, 48000);
-  assert.equal(p.onTokens({ tokens: 20000 }).reason, 'baseline-calibrated');
+  assert.equal(p.onTokens({ tokens: 20000 }).calibrated, true);
   assert.equal(p.onTokens({ tokens: 60000 }).trigger, false);
   assert.equal(p.onTokens({ tokens: 68001 }).trigger, true);
-  p.recordCompaction({});
+  p.recordCompaction();
   // The first measurement after a compaction replaces the estimate (45000) and never triggers.
-  assert.equal(p.onTokens({ tokens: 50000 }).reason, 'baseline-calibrated');
+  assert.equal(p.onTokens({ tokens: 50000 }).calibrated, true);
   assert.equal(p.state.baseline, 50000);
-  assert.equal(p.onTokens({ tokens: 53000 }).reason, 'under-budget');
+  assert.equal(p.onTokens({ tokens: 53000 }).trigger, false);
   assert.equal(p.onTokens({ tokens: 98001 }).trigger, true);
-  assert.equal(p.state.lastReason, 'over-budget');
   // A model switch keeps the budget: the model's window does not bound it.
   p.setModel('x/tiny');
   assert.equal(p.resolved.budgetTokens, 48000);
@@ -217,20 +174,17 @@ test('loadContextConfig: project file wins over user file, invalid JSON reported
   const io = { readFile: (f) => files[norm(f)], exists: (f) => norm(f) in files };
   const both = loadContextConfig({ projectDir: 'P', homeDir: 'H', ...io });
   assert.equal(both.config.budgetTokens, 60000);
-  assert.equal(both.source.scope, 'project');
   const userOnly = loadContextConfig({ projectDir: 'Q', homeDir: 'H', ...io });
   assert.equal(userOnly.config.budgetTokens, 30000);
-  assert.equal(userOnly.source.scope, 'user');
   const none = loadContextConfig({ projectDir: 'Q', homeDir: 'Z', ...io });
   assert.equal(none.config.budgetTokens, 24000);
-  assert.equal(none.source, null);
   files['P/.pi/bias-workflow.json'] = '{bad';
   const broken = loadContextConfig({ projectDir: 'P', homeDir: 'H', ...io });
   assert.equal(broken.config.budgetTokens, 30000);
   assert.ok(broken.problems[0].includes('bias-workflow.json'));
 });
 
-import { prepareBriefRequest, acceptBrief, lastCompactionSummary, livePrefixOf, modelKeyOf, recentTurns, replayAssistantTexts, withLivePrefix } from '../src/context/hook.ts';
+import { acceptBrief, livePrefixOf, modelKeyOf, recentTurns, replayAssistantTexts, withLivePrefix } from '../src/context/hook.ts';
 
 test('live prefix: the brief request is sent with the tool declarations and system prompt of the session\'s last request', () => {
   const tools = [{ name: 'write', cache_control: { type: 'ephemeral' } }], system = [{ type: 'text', text: 'prompt for this run' }];
@@ -278,7 +232,6 @@ test('recentTurns: the last user turns before the cut, with every assistant text
   // An unknown id falls back to the whole branch; no entries give no turns.
   assert.equal(recentTurns(entries, 'zzz').length, 4);
   assert.deepEqual(recentTurns([], 'c1'), []);
-  assert.deepEqual(recentTurns(undefined, 'c1'), []);
 });
 
 test('recentTurns: background follow-ups do not replace substantive answers or duplicate old replay', () => {
@@ -349,41 +302,11 @@ test('recentTurns: the default limit counts user turns, not assistant messages',
   }));
 });
 
-test('hook: the request is the session\'s own conversation, unchanged and in order, plus the instruction; nothing is carried', () => {
-  const msg = (role, text, ts) => ({ role, content: [{ type: 'text', text }], timestamp: ts });
-  // Pi's projection: the system message (prompt and tool declarations), the previous compaction summary, then everything since.
-  const sys = { role: 'system', content: '', sections: [{ name: 'base', text: 'prompt' }], toolsAdded: [{ name: 'write', description: 'w', parameters: {} }, { name: 'read', description: 'r', parameters: {} }], timestamp: 0 };
-  const summary = { role: 'compactionSummary', summary: goodBrief, tokensBefore: 40000, timestamp: 500 };
-  const older = msg('user', '먼저 한 일', 1000), cutUser = msg('user', '최근 작업 시작', 2000), cutAsst = msg('assistant', '최근 결과', 3000);
-  const recall = { role: 'custom', customType: 'bias-memory-recall', content: [{ type: 'text', text: 'bm-123 recalled' }], display: false, details: { ids: ['bm-123'] }, timestamp: 2200 };
-  const conversation = [sys, summary, older, cutUser, recall, cutAsst];
-  // Pi planned to keep 'cutUser' onward; the request carries the whole conversation whatever Pi planned, and keeps no entry.
-  const preparation = { messagesToSummarize: [older], turnPrefixMessages: [], previousSummary: goodBrief, tokensBefore: 50000, firstKeptEntryId: 'b' };
-  const request = prepareBriefRequest({ preparation, conversation });
-  assert.deepEqual(request.messages, conversation);
-  for (let i = 0; i < conversation.length; i++) assert.equal(request.messages[i], conversation[i]); // same objects: nothing rebuilt
-  assert.notEqual(request.messages, conversation);
-  assert.equal(request.firstKeptEntryId, null);
-  assert.deepEqual(Object.keys(request).sort(), ['firstKeptEntryId', 'handoff', 'instruction', 'messages']);
-  // The instruction is a separate final user message; neither the conversation nor the previous brief is serialized into it.
-  assert.match(request.instruction, /^Stop work\./);
-  assert.doesNotMatch(request.instruction, /<conversation>|먼저 한 일|<previous-/);
-  assert.equal(request.instruction.includes(goodBrief), false);
-  assert.equal(request.handoff.kind, 'brief');
-});
-test('hook: a turn-boundary compaction takes the previous handoff from the newest compaction on the branch', () => {
-  const message = { type: 'message', id: 'm', message: { role: 'user', content: 'x' } };
-  assert.equal(lastCompactionSummary([message]), undefined);
-  assert.equal(lastCompactionSummary(undefined), undefined);
-  const branch = [{ type: 'compaction', id: 'c1', summary: 'older' }, message, { type: 'compaction', id: 'c2', summary: goodBrief }, message, { type: 'custom', id: 'x', customType: 'bias-workflow-earlier', data: { summary: 'not a compaction' } }];
-  assert.equal(lastCompactionSummary(branch), goodBrief);
-  // The same request as on Pi's own path, built from that summary alone.
-  assert.equal(prepareBriefRequest({ preparation: { previousSummary: lastCompactionSummary(branch) }, conversation: [] }).handoff.kind, 'brief');
-  assert.equal(prepareBriefRequest({ preparation: { previousSummary: lastCompactionSummary([message]) }, conversation: [] }).handoff.kind, 'none');
-  // With no kept entry the replay is cut at the end of the branch: the turn in progress is part of it.
+test('recentTurns: with no kept entry the turn in progress is part of the replay', () => {
   const turn = [{ type: 'message', id: 'u', message: { role: 'user', content: 'request' } }, { type: 'message', id: 'a', message: { role: 'assistant', content: [{ type: 'text', text: 'progress' }, { type: 'toolCall', id: 't', name: 'ls', arguments: {} }] } }, { type: 'message', id: 'r', message: { role: 'toolResult', content: [{ type: 'text', text: 'out' }] } }];
   assert.deepEqual(recentTurns(turn, null), [{ user: 'request', assistants: ['progress'] }]);
 });
+
 test('hook: an accepted brief starts with one harness note, a copied one is replaced; a refused brief gets none', () => {
   const expected = `${testedNote}\n\n${goodBrief}`;
   assert.equal(acceptBrief(goodBrief, 24000).brief, expected);
@@ -392,29 +315,13 @@ test('hook: an accepted brief starts with one harness note, a copied one is repl
   assert.equal(acceptBrief(`${testedNote}\r\n\r\n${goodBrief}`, 24000).brief, expected);
   assert.equal(acceptBrief(goodBrief.replace('## State', `${testedNote}\n## State`), 24000).brief, expected);
   assert.equal(acceptBrief(`${goodBrief}\n\n${testedNote}`, 24000).brief, expected);
-  assert.deepEqual(acceptBrief('  ', 24000), { ok: false, problems: ['empty brief'], brief: null, tokens: 0 });
-  assert.deepEqual(acceptBrief('## Task only', 24000), { ok: false, problems: BRIEF_SECTIONS.slice(1).map((s) => `missing section: ${s}`), brief: null, tokens: 3 });
+  assert.deepEqual(acceptBrief('  ', 24000), { brief: null, problems: ['empty brief'] });
+  assert.deepEqual(acceptBrief('## Task only', 24000), { brief: null, problems: BRIEF_SECTIONS.slice(1).map((s) => `missing section: ${s}`) });
 });
-test('hook: the previous handoff is classified and no user messages are harvested; acceptance validates structure', () => {
-  const recent = { role: 'user', content: [{ type: 'text', text: '다음 단계 진행' }], timestamp: 3000 };
-  const piSummary = { role: 'compactionSummary', summary: 'Pi narrative summary', tokensBefore: 40000, timestamp: 500 };
-  const preparation = { messagesToSummarize: [recent], turnPrefixMessages: [], previousSummary: 'Pi narrative summary', tokensBefore: 50000, firstKeptEntryId: 'c' };
-  const req = prepareBriefRequest({ preparation, conversation: [piSummary, recent] });
-  assert.equal(req.handoff.kind, 'summary');
-  assert.equal('candidates' in req, false); assert.equal('harvest' in req, false);
-  assert.match(req.instruction, /is NOT a brief/); assert.doesNotMatch(req.instruction, /Pi narrative summary|<user-messages/);
-  const briefText = goodBrief;
-  const fromBrief = prepareBriefRequest({ preparation: { ...preparation, previousSummary: briefText }, conversation: [{ ...piSummary, summary: briefText }, recent] });
-  assert.equal(fromBrief.handoff.kind, 'brief'); assert.match(fromBrief.instruction, /starts with your previous brief/);
-  const first = prepareBriefRequest({ preparation: { ...preparation, previousSummary: undefined }, conversation: [recent] });
-  assert.equal(first.handoff.kind, 'none'); assert.match(first.instruction, /There is no previous handoff/);
-  assert.equal(acceptBrief(briefText, 24000).ok, true);
-  assert.equal(acceptBrief(briefText + '\n' + 'y'.repeat(400000), 24000).ok, true);
-  assert.equal(acceptBrief('', 24000).ok, false);
-  assert.equal(acceptBrief('## Task only', 24000).ok, false);
+
+test('modelKeyOf: provider and id; the removed writer-model key is ignored', () => {
   assert.equal(modelKeyOf({ provider: 'claude-bridge', id: 'claude-fable-5-1' }), 'claude-bridge/claude-fable-5-1');
   assert.equal(modelKeyOf(undefined), null);
   // A separate writer model is gone: the brief's author is the session model. The old key is ignored.
-  const legacyWriter = normalizeConfig({ briefModel: 'openai-codex/gpt-6.1-sol' });
-  assert.deepEqual(legacyWriter.problems, []);
+  assert.deepEqual(normalizeConfig({ briefModel: 'openai-codex/gpt-6.1-sol' }).problems, []);
 });

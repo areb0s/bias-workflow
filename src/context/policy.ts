@@ -10,24 +10,24 @@
 // package disables the policy.
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { type ContextConfig, normalizeConfig, type RawContextConfig, resolveForModel, shouldTrigger } from './brief.ts';
+import { type ContextConfig, normalizeConfig, type RawContextConfig, resolveForModel } from './brief.ts';
 
 export const CONFIG_FILE = 'bias-workflow.json';
 
 export function loadContextConfig({ projectDir, homeDir, readFile = (f) => readFileSync(f, 'utf8'), exists = existsSync }: { projectDir?: string; homeDir?: string; readFile?: (file: string) => string; exists?: (file: string) => boolean } = {}) {
-  const candidates: { scope: string; file: string }[] = [];
-  if (projectDir) candidates.push({ scope: 'project', file: path.join(projectDir, '.pi', CONFIG_FILE) });
-  if (homeDir) candidates.push({ scope: 'user', file: path.join(homeDir, '.pi', 'agent', CONFIG_FILE) });
+  const candidates: string[] = [];
+  if (projectDir) candidates.push(path.join(projectDir, '.pi', CONFIG_FILE));
+  if (homeDir) candidates.push(path.join(homeDir, '.pi', 'agent', CONFIG_FILE));
   const problems: string[] = [];
-  for (const c of candidates) {
-    if (!exists(c.file)) continue;
+  for (const file of candidates) {
+    if (!exists(file)) continue;
     let raw: { context?: RawContextConfig } | null;
-    try { raw = JSON.parse(readFile(c.file)); } catch (e) { problems.push(`${c.file}: ${(e as Error).message}`); continue; }
+    try { raw = JSON.parse(readFile(file)); } catch (e) { problems.push(`${file}: ${(e as Error).message}`); continue; }
     const section = raw && typeof raw === 'object' ? raw.context ?? {} : {};
     const n = normalizeConfig(section);
-    return { config: n.config, source: c, problems: [...problems, ...n.problems.map((p) => `${c.file}: context.${p}`)] };
+    return { config: n.config, problems: [...problems, ...n.problems.map((p) => `${file}: context.${p}`)] };
   }
-  return { config: normalizeConfig({}).config, source: null, problems };
+  return { config: normalizeConfig({}).config, problems };
 }
 
 // Per-session policy object. The host feeds token counts; the policy answers whether to compact now
@@ -44,34 +44,18 @@ export function createContextPolicy(config: ContextConfig, { modelKey = null }: 
   // tokens - baseline is then content added since the compaction, whatever the prefix is.
   // When the prefix changes (model switch, restart) the growth so far is carried into the new
   // baseline instead of being forgiven.
-  const state: {
-    baseline: number | null; baselineProvisional: boolean; baselineSource: string | null; baselineModelKey: string | null;
-    carriedGrowth: number; lastTokens: number | null;
-    compactions: number; lastReason: string | null;
-  } = {
-    baseline: null, baselineProvisional: true, baselineSource: null, baselineModelKey: modelKey,
-    carriedGrowth: 0, lastTokens: null,
-    compactions: 0, lastReason: null,
+  const state: { baseline: number | null; baselineProvisional: boolean; carriedGrowth: number; lastTokens: number | null } = {
+    baseline: null, baselineProvisional: true, carriedGrowth: 0, lastTokens: null,
   };
 
-  const setBaseline = (tokens: number, source: string) => {
+  const setBaseline = (tokens: number) => {
     state.baseline = Math.max(0, Math.round(tokens - state.carriedGrowth));
     state.carriedGrowth = 0;
     state.baselineProvisional = false;
-    state.baselineSource = source;
-    state.baselineModelKey = modelKey;
-  };
-  // End-of-turn fallback: only when no first-response measurement arrived.
-  const calibrate = (tokens: number) => {
-    if (!Number.isFinite(tokens)) return false;
-    state.lastTokens = tokens;
-    if (!state.baselineProvisional && state.baseline !== null) return false;
-    setBaseline(tokens, 'turn-end');
-    return true;
   };
   // The prefix is about to differ: keep what was added since the baseline as carried growth.
   const invalidate = () => {
-    if (state.baseline !== null && state.lastTokens !== null && !state.baselineProvisional) state.carriedGrowth = Math.max(0, state.lastTokens - state.baseline);
+    if (!state.baselineProvisional && state.baseline !== null && state.lastTokens !== null) state.carriedGrowth = Math.max(0, state.lastTokens - state.baseline);
     state.baselineProvisional = true;
   };
 
@@ -79,10 +63,9 @@ export function createContextPolicy(config: ContextConfig, { modelKey = null }: 
     get resolved() { return resolved; },
     get state() { return { ...state }; },
     setModel(nextModelKey: string | null) {
-      if (nextModelKey !== state.baselineModelKey) { invalidate(); state.baselineModelKey = nextModelKey; }
+      if (nextModelKey !== modelKey) invalidate();
       modelKey = nextModelKey;
       resolved = resolveForModel(config, modelKey);
-      return resolved;
     },
 
     // First assistant response after a compaction (or start / switch): `promptTokens` is what the
@@ -90,37 +73,36 @@ export function createContextPolicy(config: ContextConfig, { modelKey = null }: 
     // kept messages + the user message; `userMessageTokens` is an estimate of that user message.
     // Returns the new baseline, or null when the baseline was already measured.
     onFirstResponse({ promptTokens, userMessageTokens = 0 }: { promptTokens: number; userMessageTokens?: number }) {
-      if (!Number.isFinite(promptTokens)) return null;
-      if (!state.baselineProvisional && state.baseline !== null) return null;
-      setBaseline(promptTokens - Math.max(0, userMessageTokens || 0), 'first-response');
+      if (!Number.isFinite(promptTokens) || !state.baselineProvisional) return null;
+      setBaseline(promptTokens - Math.max(0, userMessageTokens || 0));
       return state.baseline;
     },
 
     // Session restart: the recorded baseline and the last measured size, so growth is carried.
     restore({ baseline, lastTokens = null }: { baseline: number; lastTokens?: number | null }) {
       if (!Number.isFinite(baseline)) return;
-      state.baseline = baseline; state.baselineProvisional = false; state.baselineSource = 'restored';
+      state.baseline = baseline; state.baselineProvisional = false;
       state.lastTokens = Number.isFinite(lastTokens) ? lastTokens : null;
       invalidate(); // the prefix may differ after a restart (tools, extensions): re-measure, carry growth
     },
 
     // Called when the host knows the current context size (after each agent turn). The host compacts
-    // when `trigger` is true.
+    // when `trigger` is true. `calibrated`: no first-response measurement arrived, so this one became
+    // the baseline.
     onTokens({ tokens }: { tokens: number }) {
-      if (calibrate(tokens)) return { trigger: false, reason: 'baseline-calibrated', baseline: state.baseline };
-      return shouldTrigger({ tokens, baseline: state.baseline, budgetTokens: resolved.budgetTokens });
+      if (!Number.isFinite(tokens)) return { trigger: false, calibrated: false };
+      state.lastTokens = tokens;
+      if (state.baselineProvisional) { setBaseline(tokens); return { trigger: false, calibrated: true }; }
+      return { trigger: tokens - state.baseline! > resolved.budgetTokens, calibrated: false };
     },
 
     // Record a completed compaction. The size it left behind is unknown until the next response
     // measures it (`onFirstResponse`, or the end-of-turn fallback).
-    recordCompaction({ reason = 'over-budget' }: { reason?: string } = {}) {
+    recordCompaction() {
       state.baseline = null;
       state.baselineProvisional = true;
-      state.baselineSource = null;
       state.carriedGrowth = 0;
       state.lastTokens = null;
-      state.compactions++;
-      state.lastReason = reason;
     },
   };
 }
