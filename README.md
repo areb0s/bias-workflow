@@ -3,7 +3,7 @@
 A pi package with two parts.
 
 - **The method** is a skill: `skills/bias-workflow/SKILL.md`. The user confirms the intent before the project changes, the model settles the design first when a change crosses function boundaries, writes the evaluation criteria before handing over the work, has one subagent implement it or compares independent parallel candidates, reviews the result itself, and only a result that was actually run counts as done.
-- **The context policy** is the extension: `extensions/index.ts` with `src/context/`. It replaces Pi's accumulating compaction summary with a brief for the next unit of work. The extension registers no tool and no command.
+- **The context policy** is the extension: `extensions/index.ts` with `src/context/`. It replaces Pi's accumulating compaction summary with a brief for the next unit of work. `/compact <text>` tells the brief what to leave out or add. The extension registers no tool and no command.
 
 ## Contents
 

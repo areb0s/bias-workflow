@@ -37,7 +37,7 @@ const entry = (id, ...messages) => ({ sourceEntry: { id }, messages });
 // the entries it recorded.
 // `session.entries` is the projection, its last entry the leaf; `before` runs the session's earlier events;
 // `answer` is the model's text; `branch` is the session's branch; `compact` fires the compaction.
-const manual = (handlers, ctx, signal) => handlers.session_before_compact({ preparation: { tokensBefore: 150000 }, signal, reason: 'manual' }, ctx);
+const manual = (handlers, ctx, signal, customInstructions) => handlers.session_before_compact({ preparation: { tokensBefore: 150000 }, signal, reason: 'manual', customInstructions }, ctx);
 async function compactAt(thinkingLevel, { session = { entries: [entry('e1', user('hi'))] }, before = () => {}, cwd = defaults, answer = goodBrief, branch = [], compact = manual } = {}) {
   const handlers = {}, calls = [], records = [];
   biasWorkflow({ on: (name, handler) => { handlers[name] = handler; }, appendEntry: (type, data) => { records.push([type, data]); }, registerEntryRenderer() {}, getThinkingLevel: () => thinkingLevel });
@@ -110,6 +110,17 @@ for (const [name, compact, summaryOf, refusal] of [
     assert.deepEqual(failures((await compactAt('off', { compact })).records), []);
   });
 }
+
+test('/compact <text>: the instruction gains one line, which gives the text as the user\'s own words', async () => {
+  const text = '"표로 답하기"는 빼';
+  const { context } = await compactAt('off', { compact: (handlers, ctx, signal) => manual(handlers, ctx, signal, text) });
+  const plain = briefInstructions(24000).split('\n');
+  const lines = context.messages.at(-1).content[0].text.split('\n');
+  const [added] = lines.splice(lines.findIndex((line, i) => line !== plain[i]), 1);
+  assert.deepEqual(lines, plain);
+  assert.match(added, /^- .*written by the user/);
+  assert.ok(added.endsWith(`The user's text: ${text}`));
+});
 
 test('brief request: thinking level "off" passes no reasoning', async () => {
   assert.equal((await compactAt('off')).options.reasoning, undefined);

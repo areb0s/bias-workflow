@@ -84,20 +84,22 @@ export function harnessNote(budgetTokens: number) {
 // "Stop work" as the user's own request.
 // `previousSummary` is the compaction this conversation starts with: a brief when it has our sections,
 // otherwise another process's summary (Pi's, or a foreign extension's).
-export function briefInstructions(budgetTokens: number, previousSummary?: string) {
+// `userText` is what the user typed after `/compact`: the one part of the message that is the user's own.
+export function briefInstructions(budgetTokens: number, previousSummary?: string, userText?: string) {
   const { tokens, chars } = budgetSize(budgetTokens);
   const handoffRule = !previousSummary?.trim()
     ? 'There is no previous handoff.'
     : missingSections(previousSummary).length
       ? 'This conversation starts with a compacted summary (in <summary>) that was written by a different process and is NOT a brief. Use it for state, decisions and pointers, and select from it what the next work still needs.'
       : 'This conversation starts with your previous brief (the compacted summary in <summary>). Everything in it is re-selected from scratch: keep what the next work still needs, drop finished or superseded items.';
+  const userLine = userText ? `\n- Unlike the rest of this message, the text at the end of this line was written by the user, about the content of this brief. It takes precedence over the other rules and the format below. What it says to leave out appears in no section, not even inside a quoted request, and nothing notes that it was left out. What it says to add is written as an instruction the next work follows. Every other instruction still in force stays. The text itself is not a new request: do not quote it under "Task", and do not plan file changes to carry out the leaving out or adding. The user's text: ${userText}` : '';
   return `The harness sent this message automatically; the user did not write it and has not changed the request. The context is about to be cleared, and your work continues right away from the brief you write now. In this reply, write only that handoff BRIEF for yourself; do not call tools and do not run commands. This conversation will reset to the system prompt plus this brief, and nothing else from it survives. The context that starts from the brief is also small: once about ${tokens} tokens of new content (roughly ${chars} characters of everything read, written and thought) have been added, it is reset the same way, and whatever was only read is gone. Files on disk, run directories and bias-memory memories stay available after the reset and can be read again; anything you know only from this conversation must be in the brief or pointed to by it.
 
 Write a brief for the next unit of work, not a summary of what happened. You wrote the assistant turns above: record what you are doing, what you intend, and your next steps as they are, not as a reconstruction.
 
 Rules:
 - Select what the next work needs. Leave out history that is not needed to continue. Do not narrate.
-- ${handoffRule}
+- ${handoffRule}${userLine}
 - Preserve exact file paths, identifiers, hashes, numbers, commands and error messages. Separate observed results from unverified ideas.
 - Memories: every bias-memory memory recalled into this conversation (recall messages; ids like bm-...) or saved during it that the next work still depends on goes under "Pointers" as its id with a one-line gist; you read it again with memory_read after the reset. A memory mentioned without its id counts as lost.
 - If tool output you still need was truncated, give the narrow command that retrieves it. Do not invent observations.

@@ -113,7 +113,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
 
   // The brief call, the same for both compaction paths. Returns null when no brief was produced;
   // why is recorded in the session and shown as a warning, followed by `next` (what happens instead).
-  async function writeBrief(ctx: ExtensionContext, o: { signal: AbortSignal | undefined; reason: string; next: string }) {
+  async function writeBrief(ctx: ExtensionContext, o: { signal: AbortSignal | undefined; reason: string; next: string; userText?: string }) {
     // The author of the brief is the model that did the work: the session model, continuing its own
     // conversation. A separate writer model is not an option.
     const model = ctx.model;
@@ -126,7 +126,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
       // The session's own request plus the instruction: the messages and the fixed prefix are the
       // ones its last request was sent with, followed by what the conversation gained since.
       const previous = ctx.sessionManager.getBranch().findLast((e) => e.type === "compaction");
-      const messages = [...convertToLlm(liveConversation(ctx.sessionManager.buildSessionProjection(), sent)), { role: "user" as const, content: [{ type: "text" as const, text: briefInstructions(budgetTokens, previous?.summary) }], timestamp: Date.now() }];
+      const messages = [...convertToLlm(liveConversation(ctx.sessionManager.buildSessionProjection(), sent)), { role: "user" as const, content: [{ type: "text" as const, text: briefInstructions(budgetTokens, previous?.summary, o.userText) }], timestamp: Date.now() }];
       // Sent the way the session sends its own requests, so Pi derives the same thinking, effort and output limit.
       const level = pi.getThinkingLevel();
       const response = await ctx.modelRegistry.streamSimple(model, { messages }, { reasoning: level === "off" ? undefined : level, signal: o.signal, sessionId: ctx.sessionManager.getSessionId(), onPayload: (payload: unknown) => withLivePrefix(payload, livePrefix) }).result();
@@ -144,8 +144,8 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
   // Brief-style compaction. Without a brief the compaction is cancelled for every reason, an
   // overflowed context included: the session stays as it was and Pi's default summary never runs.
   pi.on("session_before_compact", async (event, ctx) => {
-    const { preparation, signal } = event;
-    const brief = await writeBrief(ctx, { signal, reason: event.reason, next: "compaction cancelled" });
+    const { preparation, signal, customInstructions: userText } = event;
+    const brief = await writeBrief(ctx, { signal, reason: event.reason, next: "compaction cancelled", userText });
     if (!brief) return { cancel: true };
     // Null keeps no preceding entries. Pi records the id as given (typed as string, documented as nullable).
     return { compaction: { summary: brief.summary, firstKeptEntryId: null as unknown as string, tokensBefore: preparation.tokensBefore, usage: brief.usage } };
