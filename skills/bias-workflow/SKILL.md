@@ -52,16 +52,18 @@ Once the intent is confirmed, decide how to build it yourself. Do not ask the us
 
 Do not decide between these two by size. Do not treat building something new and changing existing code differently either. A before/after comparison is not a rule.
 
-**Take the models from the settings.** Before launching subagents, read `bias.workflow` in `~/.pi/agent/settings.json` and pass the value of the matching key as is, as `model`.
+**Take the models from the settings.** Before launching subagents, read `bias.workflow` in `~/.pi/agent/settings.json`. Each key holds a place, `{ "model": "...", "fallback": ["..."] }`; `fallback` may be left out. Pass the names as they are.
 
 | Key | Work |
 |---|---|
-| `single` | One subagent implementing, fixing, or taking over a feature |
-| `candidates` | Independent parallel candidates, for a design too: a list of at least two models, one candidate per entry |
+| `build` | One subagent implementing, fixing, or taking over a feature |
+| `candidates` | Independent parallel candidates, for a design too: a list of at least two places, one candidate per entry |
 | `judge` | Judging the candidates |
 | `verify` | Each verifier in [several.md](several.md) |
 
-If the key you need is missing or incomplete, or its model cannot be run, that is a real dead end: stop that work and tell the user which key is the problem and why. Do not put another model, the subagent default or yourself in its place.
+Launch with `model`. If that launch fails, launch the same work again with the next model in `fallback`, in the listed order, and tell the user which key it was and which model did the work instead. A run that someone stopped is not a failed launch.
+
+If the key you need is missing or incomplete, or every model of its place fails, that is a real dead end: stop that work and tell the user which key is the problem and why. Do not put a model that is not listed there, the subagent default or yourself in its place.
 
 Either way, follow the implementation guidelines below.
 

@@ -28,13 +28,13 @@ test('fixed texts: the implementation guidelines and the candidate message are v
 });
 
 test('models: SKILL.md lists every settings key once, each launch names its key, and no model is written in the skill', () => {
-  const keys = ['single', 'candidates', 'judge', 'verify'];
+  const keys = ['build', 'candidates', 'judge', 'verify'];
   const listed = (text) => [...text.matchAll(/^\| `(\w+)` \|/gm)].map((m) => m[1]);
   assert.match(skill, /`bias\.workflow` in `~\/\.pi\/agent\/settings\.json`/);
   assert.deepEqual(listed(skill), keys);
 
   const lineWith = (text, part) => text.split('\n').find((line) => line.includes(part));
-  assert.match(lineWith(parallel, 'label: "<work> build 1", model,'), /`single`/);
+  assert.match(lineWith(parallel, 'label: "<work> build 1", model,'), /`build`/);
   assert.match(lineWith(parallel, '`args` is'), /`candidates`.*`judge`/);
   assert.match(lineWith(several, 'agent `worker`'), /`model` from `verify`/);
 
@@ -54,23 +54,29 @@ const defaults = {
   intent: 'INTENT',
   rubric: 'RUBRIC',
   candidates: [{ dir: '/a', model: 'm1' }, { dir: '/b', model: 'm2' }],
-  judgeModel: 'm3',
+  judge: { model: 'm3' },
 };
-async function runScript(okByDir, args = defaults) {
+async function runScript(okByDir, args = defaults, broken = []) {
   const launched = [];
+  const judges = [];
   let judged;
   const runs = {
     all: async (items) => {
       launched.push(...items);
-      return items.map(({ cwd }) => ({ ok: okByDir[cwd], state: okByDir[cwd] ? 'completed' : 'failed' }));
+      return items.map(({ cwd, model }) => {
+        const ok = okByDir[cwd] && !broken.includes(model);
+        return { ok, state: ok ? 'completed' : 'failed', error: ok ? undefined : `${model} broke` };
+      });
     },
     run: async (key, params) => {
+      judges.push([key, params.model]);
+      if (broken.includes(params.model)) throw new Error(`${params.model} broke`);
       judged = params;
       return { ok: true, output: 'VERDICT' };
     },
   };
   const result = await new AsyncFunction('runs', 'args', fenced(parallel, 'js')[0])(runs, args);
-  return { launched, judged, result };
+  return { launched, judges, judged, result };
 }
 
 test('parallel script: candidates get one message that differs only in the folder and never see the rubric', async () => {
@@ -113,4 +119,37 @@ test('parallel script: a failed candidate is reported but not judged; with none 
   const none = await runScript({ '/a': false, '/b': false });
   assert.equal(none.judged, undefined);
   assert.equal(none.result.candidates.length, 2);
+});
+
+test('parallel script: a failing model hands the same work to the next listed one, without touching the others', async () => {
+  const args = {
+    ...defaults,
+    candidates: [{ dir: '/a', model: 'm1', fallback: ['m2', 'm4', 'm5'] }, { dir: '/b', model: 'm6' }],
+    judge: { model: 'm1', fallback: ['m2', 'm3', 'm4'] },
+  };
+  const { launched, judges, judged, result } = await runScript({ '/a': true, '/b': true }, args, ['m1', 'm2']);
+  assert.deepEqual(launched.map(({ cwd, model }) => [cwd, model]), [['/a', 'm1'], ['/b', 'm6'], ['/a', 'm2'], ['/a', 'm4']]);
+  assert.equal(new Set(launched.map(({ key }) => key)).size, 4);
+  assert.equal(launched[2].task, launched[0].task);
+  assert.deepEqual(judges.map(([, model]) => model), ['m1', 'm2', 'm3']);
+  assert.equal(new Set(judges.map(([key]) => key)).size, 3);
+  assert.ok(judged.task.split('\n').includes('/a'));
+  const failed = [{ model: 'm1', error: 'm1 broke' }, { model: 'm2', error: 'm2 broke' }];
+  assert.deepEqual(result.candidates.map((c) => [c.ok, c.model, c.failed]), [[true, 'm4', failed], [true, 'm6', []]]);
+  assert.deepEqual([result.judge.ok, result.judge.model, result.judge.failed], [true, 'm3', failed]);
+});
+
+test('parallel script: when every model of a place fails, the result names them', async () => {
+  const args = { ...defaults, candidates: [{ dir: '/a', model: 'm1', fallback: ['m2'] }, { dir: '/b', model: 'm6' }], judge: { model: 'm2', fallback: ['m1'] } };
+  const { result } = await runScript({ '/a': true, '/b': true }, args, ['m1', 'm2']);
+  assert.deepEqual(result.candidates.map((c) => [c.ok, c.failed.map((f) => f.model)]), [[false, ['m1', 'm2']], [true, []]]);
+  assert.deepEqual([result.judge.ok, result.judge.failed.map((f) => f.model)], [false, ['m2', 'm1']]);
+});
+
+test('parallel script: a stopped candidate is not launched again with the next model', async () => {
+  const launched = [];
+  const runs = { all: async (items) => { launched.push(...items); return items.map(() => ({ ok: false, stopped: true })); } };
+  const args = { ...defaults, candidates: [{ dir: '/a', model: 'm1', fallback: ['m2'] }] };
+  await new AsyncFunction('runs', 'args', fenced(parallel, 'js')[0])(runs, args);
+  assert.equal(launched.length, 1);
 });

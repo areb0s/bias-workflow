@@ -33,10 +33,13 @@ Which model does which work is set in one place, `bias.workflow` in `~/.pi/agent
 {
   "bias": {
     "workflow": {
-      "single": "provider/modelId",
-      "candidates": ["provider/modelId", "provider/otherModelId"],
-      "judge": "provider/modelId",
-      "verify": "provider/modelId"
+      "build": { "model": "provider/modelId", "fallback": ["provider/otherModelId"] },
+      "candidates": [
+        { "model": "provider/modelId", "fallback": ["provider/thirdModelId"] },
+        { "model": "provider/otherModelId" }
+      ],
+      "judge": { "model": "provider/modelId", "fallback": ["provider/otherModelId", "provider/thirdModelId"] },
+      "verify": { "model": "provider/modelId" }
     }
   }
 }
@@ -44,12 +47,14 @@ Which model does which work is set in one place, `bias.workflow` in `~/.pi/agent
 
 | Key | Used for |
 |---|---|
-| `single` | Implementing with one subagent, and fixing what it built |
+| `build` | Implementing with one subagent, and fixing what it built |
 | `candidates` | Parallel candidates for an implementation or a design, one per entry, at least two |
 | `judge` | Comparing the candidates |
 | `verify` | Checking each feature when several are built at the same time |
 
-There are no defaults. If a key is missing or its model cannot be run, the work that needs it stops and you are told which key it is. The brief is not set here: the conversation model writes it.
+If `model` fails to run, the same work goes to the models in `fallback`, in order, and you are told which one did it. `fallback` may be left out.
+
+There are no defaults. If a key is missing or all its models fail, the work that needs it stops and you are told which key it is. The brief is not set here: the conversation model writes it.
 
 ## Context config
 

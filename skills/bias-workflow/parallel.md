@@ -48,25 +48,38 @@ Use pi-subagents without modifying it. Do not create new execution code beyond t
 
 Save the script in the session temp folder, check it with `subagent_workflow({ file, args, validate: true })`, then launch it with `subagent_workflow({ file, args, async: true })`. If the tool is not directly visible, call it as `tools.subagent_workflow(...)` in codemode.
 
-`args` is `{ message, intent, rubric, candidates: [{ dir, model }], judgeModel }`, up to 16 KiB in total. If it is larger, write `message` as a string inside the script. `intent` is the intent sentence followed by the lines of what the user chose, all verbatim, so that the judge sees the conditions too. Each `model` comes from `candidates` and `judgeModel` from `judge` in the settings, as in section 2 of [SKILL.md](SKILL.md).
+`args` is `{ message, intent, rubric, candidates: [{ dir, model, fallback }], judge: { model, fallback } }`, up to 16 KiB in total. If it is larger, write `message` as a string inside the script. `intent` is the intent sentence followed by the lines of what the user chose, all verbatim, so that the judge sees the conditions too. `model` and `fallback` come from `candidates` and `judge` in the settings, as in section 2 of [SKILL.md](SKILL.md); the script moves on to the next model itself.
 
 ```js
-const results = await runs.all(args.candidates.map(({ dir, model }) => ({
-  key: dir.match(/[^\\/]+/g).at(-1),
-  label: dir.match(/[^\\/]+/g).slice(-2).join(" ").replace(/-(\d+)$/, " $1"),
-  agent: "worker",
-  model,
-  cwd: dir,
-  task: args.message.replaceAll("<this candidate's own folder>", dir).replaceAll("<work location>", dir),
-})));
-const candidates = results.map(({ ok, state, error }, i) => ({ dir: args.candidates[i].dir, ok, state, error }));
+const open = ({ dir, model, fallback = [] }) => ({ dir, models: [model, ...fallback], failed: [] });
+const canLaunch = ({ ok, stopped, models, failed }) => !ok && !stopped && failed.length < models.length;
+const launchKey = (name, { failed }) => failed.length === 0 ? name : `${name}-fallback-${failed.length}`;
+const settle = (place, { ok, state, stopped, error }) => {
+  const model = place.models[place.failed.length];
+  Object.assign(place, { model, ok, state, stopped, error });
+  if (!ok && !stopped) place.failed.push({ model, error });
+};
+
+const candidates = args.candidates.map(open);
+while (candidates.some(canLaunch)) {
+  const round = candidates.filter(canLaunch);
+  const results = await runs.all(round.map((place) => ({
+    key: launchKey(place.dir.match(/[^\\/]+/g).at(-1), place),
+    label: place.dir.match(/[^\\/]+/g).slice(-2).join(" ").replace(/-(\d+)$/, " $1"),
+    agent: "worker",
+    model: place.models[place.failed.length],
+    cwd: place.dir,
+    task: args.message.replaceAll("<this candidate's own folder>", place.dir).replaceAll("<work location>", place.dir),
+  })));
+  results.forEach((result, i) => settle(round[i], result));
+}
 const finished = candidates.filter((c) => c.ok);
 if (finished.length === 0) return { candidates };
 
-const judge = await runs.run("judge", {
+const judge = open(args.judge);
+const judging = {
   label: "Judge",
   agent: "reviewer",
-  model: args.judgeModel,
   task: [
     "Each folder below holds a result made separately from the same intent. Only read; do not change anything.",
     "Score every candidate on each criterion. A candidate's own assessment of itself is not evidence.",
@@ -76,11 +89,21 @@ const judge = await runs.run("judge", {
     "Evaluation criteria:", args.rubric,
     "Candidate locations:", ...finished.map((c) => c.dir),
   ].join("\n"),
-});
-return { candidates, judge: { ok: judge.ok, error: judge.error, output: judge.output } };
+};
+let output;
+while (canLaunch(judge)) {
+  try {
+    const result = await runs.run(launchKey("judge", judge), { ...judging, model: judge.models[judge.failed.length] });
+    settle(judge, result);
+    output = result.output;
+  } catch (error) {
+    settle(judge, { ok: false, error: error.message });
+  }
+}
+return { candidates, judge: { ...judge, output } };
 ```
 
-`ok` only means it finished, not that the result is right. If the judge failed, or a candidate failed because its model could not be run, stop and tell the user as in section 2 of SKILL.md. Do not rerun a candidate that produced no result for another reason; leave it out and note that.
+`ok` only means it finished, not that the result is right. For each candidate and the judge, `failed` lists the models that could not do the work and why, and `model` is the last one launched. Tell the user about replacements, and stop if every model of a place failed, as in section 2 of SKILL.md. Do not rerun a candidate that was stopped or finished without a result; leave it out and note that.
 
 ## Pick one and graft
 
@@ -108,7 +131,7 @@ If they diverged over a choice only the user can make, ask, and add the answer v
 Do not use the judge or the script above.
 
 1. Write the evaluation criteria, create one work location and fill in the message the same way as above. Fill in `<this candidate's own folder>` and `<work location>` yourself too. At the end of the message, add the line `Evaluation criteria:` and the criteria below it.
-2. Launch it with `subagent({ agent: "worker", label: "<work> build 1", model, cwd: <work location>, task: <message> })`. `model` is `single` in the settings.
+2. Launch it with `subagent({ agent: "worker", label: "<work> build 1", model, cwd: <work location>, task: <message> })`. `model` comes from `build` in the settings, as in section 2 of [SKILL.md](SKILL.md).
 3. Read what changed yourself to the end and review it. The implementer's report is not evidence.
 4. Put it into the project, verify and clean up as in steps 5 to 7 of "Pick one and graft".
 
