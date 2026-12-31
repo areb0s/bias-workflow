@@ -111,6 +111,28 @@ for (const [name, compact, summaryOf, refusal] of [
   });
 }
 
+test('ACP model: turn_end neither compacts nor sets the baseline; agent_settled and session_before_compact still compact', async () => {
+  const { result, records } = await compactAt('off', {
+    before: (_handlers, ctx) => { ctx.model.api = 'acp'; },
+    compact: async (handlers, ctx, signal) => {
+      const { streamSimple } = ctx.modelRegistry;
+      ctx.modelRegistry.streamSimple = () => assert.fail('turn_end called the model');
+      assert.equal(await turnEnd(handlers, ctx), undefined);
+      ctx.modelRegistry.streamSimple = streamSimple;
+      let compaction;
+      ctx.isIdle = () => true;
+      ctx.compact = () => { compaction = manual(handlers, ctx, signal); };
+      handlers.agent_settled({}, ctx); // the first measurement, at 150000 tokens
+      assert.equal(compaction, undefined);
+      ctx.getContextUsage = () => ({ tokens: 180000 });
+      handlers.agent_settled({}, ctx);
+      return compaction;
+    },
+  });
+  assert.equal(result.compaction.summary, `${harnessNote(24000)}\n\n${goodBrief}`);
+  assert.deepEqual(records.map(([, { kind, tokens }]) => ({ kind, tokens })), [{ kind: 'baseline', tokens: 150000 }]);
+});
+
 test('/compact <text>: the instruction gains one line, which gives the text as the user\'s own words', async () => {
   const text = '"표로 답하기"는 빼';
   const { context } = await compactAt('off', { compact: (handlers, ctx, signal) => manual(handlers, ctx, signal, text) });

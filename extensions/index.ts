@@ -7,7 +7,8 @@
  * the measured baseline (default 24K, per-model overrides). The budget is checked after every
  * turn: in the middle of a request (tool results in, next model call ahead) the brief is written
  * at the turn boundary and the run continues from it; at the end of a request Pi's compaction is
- * started and this extension supplies the brief. The brief is written by the session
+ * started and this extension supplies the brief. ACP models are only checked at the end of a
+ * request. The brief is written by the session
  * model as its next turn in the live conversation (the session's own request, plus the handoff
  * instruction as the last user message), the way the grounding paper's harness does; not by a
  * separate call reading a serialized transcript. The new context is the brief alone: the
@@ -213,6 +214,7 @@ export default function biasWorkflow(pi: ExtensionAPI): void {
   // compaction events, so what `session_compact` does is done here. Without a brief nothing is
   // returned: the run continues as it was and the next turn checks again.
   pi.on("turn_end", async (event, ctx) => {
+    if (ctx.model?.api === "acp") return; // the agent's own turn is still open here: the brief request would be steered into it
     if (event.outcome !== "completed" || event.toolResults.length === 0) return;
     if (!overBudget(ctx)) return;
     const brief = await writeBrief(ctx, { signal: ctx.signal, reason: "turn-end", next: "work continues without a compaction" });
