@@ -33,6 +33,7 @@ Verified facts: <facts file path>
 Work location: <this candidate's own folder>
 Create the deliverable in the work location, and leave a short rationale with the alternatives considered and why they were rejected in <work location>/rationale.md.
 Implementation guidelines:
+Write a comment only for what the code cannot show, such as a limit that comes from outside.
 <implementation guidelines verbatim>
 ---
 Environment:

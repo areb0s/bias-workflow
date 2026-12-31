@@ -8,6 +8,7 @@ const read = (name) => readFileSync(new URL(name, skillDir), 'utf8').replaceAll(
 const skill = read('SKILL.md');
 const parallel = read('parallel.md');
 const blueprint = read('blueprint.md');
+const several = read('several.md');
 const fenced = (text, lang = '') => [...text.matchAll(/^```(\w*)\n([\s\S]*?)\n```$/gm)].filter((m) => m[1] === lang).map((m) => m[2]);
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 
@@ -15,7 +16,7 @@ test('frontmatter: the name matches the folder, the description is a plain YAML 
   const [, name, description] = skill.match(/^---\nname: (.+)\ndescription: (.+)\n---\n/);
   assert.equal(name, 'bias-workflow');
   assert.doesNotMatch(description, /: | #/);
-  for (const text of [skill, parallel, blueprint]) {
+  for (const text of [skill, parallel, blueprint, several]) {
     for (const [, target] of text.matchAll(/\]\(([^)]+)\)/g)) assert.ok(existsSync(new URL(target, skillDir)), target);
   }
 });
@@ -23,7 +24,7 @@ test('frontmatter: the name matches the folder, the description is a plain YAML 
 test('fixed texts: the implementation guidelines and the candidate message are verbatim', () => {
   // Fixed by the user. A changed hash means the fixed text changed, not that the test is stale.
   assert.deepEqual(fenced(skill).map(sha256), ['b6e9bc2bddc6c29968eaea30958af5315f5576249fa51d4091ba9dc778f4a011']);
-  assert.deepEqual(fenced(parallel).map(sha256), ['9e96b294abe6edf81a4c61e3653556579c2665c9f30ece0f1185d8b8c5f8ff19']);
+  assert.deepEqual(fenced(parallel).map(sha256), ['6a069b21cf75d17ac50f587460f06128c31d7f60ec6ac2f2a9876a74c396bf87']);
 });
 
 const AsyncFunction = (async () => {}).constructor;

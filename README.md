@@ -12,6 +12,7 @@ A pi package with two parts.
 | `skills/bias-workflow/SKILL.md` | The method |
 | `skills/bias-workflow/blueprint.md` | How to settle the design before implementing: the model sketches two shapes and picks one, and candidates compete only when the design is large or contested; read only when a change crosses function boundaries or moves ownership |
 | `skills/bias-workflow/parallel.md` | How to hand the implementation to one subagent, or run and compare parallel candidates |
+| `skills/bias-workflow/several.md` | How several features go on at the same time, each with an owner that takes it from building to merge; read only when another feature is unfinished or several are handed over together |
 | `extensions/index.ts` | Wiring of the context policy into the session |
 | `src/context/brief.ts` | The brief instruction, its section names, the harness note, the config defaults |
 | `src/context/policy.ts` | Config lookup, budget and trigger state |

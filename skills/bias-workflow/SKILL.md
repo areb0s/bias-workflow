@@ -39,6 +39,8 @@ Go around at most twice; if it still doesn't fit, ask a narrower question. If no
 
 ## 2. If there can be several answers, make several
 
+If another feature is still unfinished, or the user handed over several together, also follow [several.md](several.md).
+
 Once the intent is confirmed, decide how to build it yourself. Do not ask the user.
 
 **Settle the design first.** If the change crosses function boundaries or moves ownership, read and follow [blueprint.md](blueprint.md) before implementing. Skip it for mechanical work whose shape is already concretely settled.
