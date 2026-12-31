@@ -27,6 +27,26 @@ test('fixed texts: the implementation guidelines and the candidate message are v
   assert.deepEqual(fenced(parallel).map(sha256), ['6a069b21cf75d17ac50f587460f06128c31d7f60ec6ac2f2a9876a74c396bf87']);
 });
 
+test('models: SKILL.md lists every settings key once, each launch names its key, and no model is written in the skill', () => {
+  const keys = ['single', 'candidates', 'judge', 'verify'];
+  const listed = (text) => [...text.matchAll(/^\| `(\w+)` \|/gm)].map((m) => m[1]);
+  assert.match(skill, /`bias\.workflow` in `~\/\.pi\/agent\/settings\.json`/);
+  assert.deepEqual(listed(skill), keys);
+
+  const lineWith = (text, part) => text.split('\n').find((line) => line.includes(part));
+  assert.match(lineWith(parallel, 'label: "<work> build 1", model,'), /`single`/);
+  assert.match(lineWith(parallel, '`args` is'), /`candidates`.*`judge`/);
+  assert.match(lineWith(several, 'agent `worker`'), /`model` from `verify`/);
+
+  for (const text of [skill, parallel, blueprint, several]) {
+    assert.doesNotMatch(text, /claude|deepseek|gpt|gemini|default model|another model and/i);
+  }
+
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const example = fenced(readme, 'json').map((json) => JSON.parse(json)).find(({ bias }) => bias);
+  assert.deepEqual(Object.keys(example.bias.workflow), keys);
+});
+
 const AsyncFunction = (async () => {}).constructor;
 const [message] = fenced(parallel);
 const defaults = {

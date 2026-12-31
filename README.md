@@ -19,11 +19,37 @@ A pi package with two parts.
 | `src/context/hook.ts` | Picks the conversation the brief continues and accepts or refuses the answer |
 | `test/context-brief.test.mjs` | Tests of the context modules |
 | `test/extension.test.mjs` | Tests of the extension's brief request, with Pi stubbed |
-| `test/skill.test.mjs` | Tests of the skill: its fixed texts and the script for parallel candidates |
+| `test/skill.test.mjs` | Tests of the skill: its fixed texts, its model settings and the script for parallel candidates |
 
 ## Install
 
 Register the folder by path under `packages` in the pi settings (`~/.pi/agent/settings.json`), then `/reload`. pi-subagents has to be installed: the skill hands every implementation to subagents.
+
+## Models
+
+Which model does which work is set in one place, `bias.workflow` in `~/.pi/agent/settings.json`:
+
+```json
+{
+  "bias": {
+    "workflow": {
+      "single": "provider/modelId",
+      "candidates": ["provider/modelId", "provider/otherModelId"],
+      "judge": "provider/modelId",
+      "verify": "provider/modelId"
+    }
+  }
+}
+```
+
+| Key | Used for |
+|---|---|
+| `single` | Implementing with one subagent, and fixing what it built |
+| `candidates` | Parallel candidates for an implementation or a design, one per entry, at least two |
+| `judge` | Comparing the candidates |
+| `verify` | Checking each feature when several are built at the same time |
+
+There are no defaults. If a key is missing or its model cannot be run, the work that needs it stops and you are told which key it is. The brief is not set here: the conversation model writes it.
 
 ## Context config
 

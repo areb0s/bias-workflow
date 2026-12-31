@@ -1,6 +1,6 @@
 # Handing work to subagents
 
-For independent parallel, several candidates get the same message and build without knowing of each other, and you compare them and pick one as the base. There are at least two candidates and one judge. For single, follow "Handing over just one" at the bottom.
+For independent parallel, several candidates get the same message and build without knowing of each other, and you compare them and pick one as the base. For single, follow "Handing over just one" at the bottom.
 
 ## Write the evaluation criteria first
 
@@ -48,14 +48,7 @@ Use pi-subagents without modifying it. Do not create new execution code beyond t
 
 Save the script in the session temp folder, check it with `subagent_workflow({ file, args, validate: true })`, then launch it with `subagent_workflow({ file, args, async: true })`. If the tool is not directly visible, call it as `tools.subagent_workflow(...)` in codemode.
 
-`args` is `{ message, intent, rubric, candidates: [{ dir, model }], judgeModel }`, up to 16 KiB in total. If it is larger, write `message` as a string inside the script. `intent` is the intent sentence followed by the lines of what the user chose, all verbatim, so that the judge sees the conditions too.
-
-Default models:
-
-- Candidates: `cpa-claude/claude-opus-5-6`, `opengateway/deepseek/deepseek-v4.1-flash-eco`
-- Judge: `opengateway/deepseek/deepseek-v4.1-flash-eco`. If it is the same family as the main session, switch to another family.
-
-If a default model is unavailable, switch to another model and say so. Even then, the judge is of a different family from the main session.
+`args` is `{ message, intent, rubric, candidates: [{ dir, model }], judgeModel }`, up to 16 KiB in total. If it is larger, write `message` as a string inside the script. `intent` is the intent sentence followed by the lines of what the user chose, all verbatim, so that the judge sees the conditions too. Each `model` comes from `candidates` and `judgeModel` from `judge` in the settings, as in section 2 of [SKILL.md](SKILL.md).
 
 ```js
 const results = await runs.all(args.candidates.map(({ dir, model }) => ({
@@ -87,7 +80,7 @@ const judge = await runs.run("judge", {
 return { candidates, judge: { ok: judge.ok, error: judge.error, output: judge.output } };
 ```
 
-`ok` only means it finished, not that the result is right. Do not rerun a candidate that produced no result; leave it out and note that. If the judge could not be run, choose on your own and say so.
+`ok` only means it finished, not that the result is right. If the judge failed, or a candidate failed because its model could not be run, stop and tell the user as in section 2 of SKILL.md. Do not rerun a candidate that produced no result for another reason; leave it out and note that.
 
 ## Pick one and graft
 
@@ -105,7 +98,7 @@ In the final answer, give the reason for the pick, what was grafted and from whe
 
 Run again only when the candidates diverge widely or verification finds a problem. If some candidate already had the answer to the problem verification found, do not run again; go back to the grafting step.
 
-- May change: additions to the facts file, the evaluation criteria, the number and models of candidates
+- May change: additions to the facts file, the evaluation criteria
 - Stays as is: the original request, the intent sentence, what the user chose, the slots of the message
 
 If they diverged over a choice only the user can make, ask, and add the answer verbatim as a new line in what the user chose. Use new work locations when running again, continuing the numbers.
@@ -115,10 +108,10 @@ If they diverged over a choice only the user can make, ask, and add the answer v
 Do not use the judge or the script above.
 
 1. Write the evaluation criteria, create one work location and fill in the message the same way as above. Fill in `<this candidate's own folder>` and `<work location>` yourself too. At the end of the message, add the line `Evaluation criteria:` and the criteria below it.
-2. Launch it with `subagent({ agent: "worker", label: "<work> build 1", model, cwd: <work location>, task: <message> })`. The default model is `cpa-claude/claude-opus-5-6`; if it is unavailable, switch to another model and say so.
+2. Launch it with `subagent({ agent: "worker", label: "<work> build 1", model, cwd: <work location>, task: <message> })`. `model` is `single` in the settings.
 3. Read what changed yourself to the end and review it. The implementer's report is not evidence.
 4. Put it into the project, verify and clean up as in steps 5 to 7 of "Pick one and graft".
 
 If review or verification finds something to fix, do not fix it yourself; hand it to a new subagent. Keep the work location and the message as they are, and add to the facts file what is wrong and how, and that the earlier work is in that work location. For this reason, delete the work location only after verification passes.
 
-If you cannot launch a subagent, still write the criteria first, then implement it yourself and say so. Also implement it yourself when you are running as a subagent.
+If you have no tool to launch subagents, still write the criteria first, then implement it yourself and say so. Also implement it yourself when you are running as a subagent.
